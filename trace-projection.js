@@ -170,7 +170,7 @@ const LiteTraceProjection = (() => {
       }
       selected.add(descriptor.value);
     }
-    return Object.freeze([...selected]);
+    return [...selected];
   }
 
   function projectTrace(record, options){
@@ -190,7 +190,7 @@ const LiteTraceProjection = (() => {
     return Object.freeze({
       schema: 'lite-trace-projection/1',
       identity: identityOf(record),
-      table, columns: selected,
+      table, columns: Object.freeze(selected),
       range: data.range,
       execution: data.execution,
       coverage: data.coverage,
