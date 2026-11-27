@@ -1272,12 +1272,27 @@ function markJumpableLines(){
   }
 }
 
+// 内部検証用。通常ロードではセッションも記録器も作らない。
+let normalTraceSession = null;
+function configureNormalTraceForTest(options){
+  normalTraceSession?.clear();
+  normalTraceSession = options && typeof LiteTraceRecorder !== 'undefined'
+    ? LiteTraceRecorder.createSession(options) : null;
+}
+
+function getCurrentNormalTrace(){
+  if(!normalTraceSession || !functionAssistAttempt || functionAssistAttempt.status !== 'NORMAL' ||
+    !isFunctionAssistAttemptCurrent(functionAssistAttempt)) return null;
+  return normalTraceSession.read(functionAssistAttempt);
+}
+
 function hasCurrentResult(){
   return !resultInputDirty && finalState !== null && resultCode === editor.getValue() &&
     resultScanfInput === scanfInput.value;
 }
 
-function invalidateResult(message = 'コードが変更されました。RUNで新しい結果を確認してください。'){
+function invalidateResult(message = 'コードが変更されました。RUNで新しい結果を確認してください。', preserveTraceRun = false){
+  normalTraceSession?.clear(preserveTraceRun);
   inputConsumption.reset();
   discardFunctionAssist();
   normalResultDisplay = null;
@@ -2146,6 +2161,7 @@ const showFunctionAssistConfirmation = function(attempt, route){
 };
 
 function executeCode(action){
+  normalTraceSession?.clear(action === 'input');
   if(action === 'run') inputConsumption.reset();
   if(action === 'input' && canContinueFunctionInput(functionAssistAttempt)){
     const attempt = functionAssistAttempt;
@@ -2181,6 +2197,7 @@ function executeCode(action){
     executeNormalCode(action, attempt);
     return;
   }
+  normalTraceSession?.clear();
   inputConsumption.reset();
   attempt.functionPath = true;attempt.route = route.priority;
   clearFunctionAssistDisplay();
@@ -2288,6 +2305,7 @@ const renderFunctionAssistStep = function(step){
 // The legacy reset API is retained; pending product approvals must also expire.
 const resetCodeWithoutFunctionAssist = resetCode;
 resetCode = function(){
+  normalTraceSession?.clear();
   inputConsumption.reset();
   if(discardFunctionAssist()){
     ++functionAssistEditGeneration;
@@ -2297,6 +2315,7 @@ resetCode = function(){
   return resetCodeWithoutFunctionAssist();
 };
 window.addEventListener('pagehide', () => {
+  normalTraceSession?.clear();
   cancelResultReveal();
   if(discardFunctionAssist()){
     clearRunSuccessFeedback();
@@ -2329,7 +2348,8 @@ const executeNormalCode = function(action, attempt){
   const code = editor.getValue();
   $('codeInput').value = code;
   try{
-    visualizeCode();
+    const traceAttempt = normalTraceSession?.begin(action, attempt);
+    const traceLog = traceAttempt?.recorder ? visualizeCode(traceAttempt.recorder) : (visualizeCode(), null);
     const result = window.cVisualizerLiteResult;
     const input = scanfInput.value;
     const display = result && prepareNormalResultDisplay(result, code, input, action, previousDisplay);
@@ -2357,6 +2377,7 @@ const executeNormalCode = function(action, attempt){
         normalResultDisplay = display;
         renderExecutionOutput($('summary-output'), result.output, executionSegments, true);
         showWaiting(result, display, action === 'input');
+        traceAttempt?.publish(traceLog);
       };
       if(action === 'input' && consumedInput){
         prepareInputDisplay();
@@ -2371,6 +2392,7 @@ const executeNormalCode = function(action, attempt){
       const failed = result || { warningText:[], output:'' };
       const warnings = showFailure(failed);
       saveHistory(code, 'check', failed, warnings);
+      if(isSameInput()) traceAttempt?.publish(traceLog);
       return;
     }
     const showCompleteResult = () => {
@@ -2392,6 +2414,7 @@ const executeNormalCode = function(action, attempt){
       resultRevealPending = true;
       showResultPage();
       saveHistory(code, 'result', result);
+      traceAttempt?.publish(traceLog);
     };
     if(action === 'run'){
       showAnalysisPending();
@@ -2401,6 +2424,7 @@ const executeNormalCode = function(action, attempt){
       playInputInjection(showCompleteResult);
     }else showCompleteResult();
   }catch(error){
+    normalTraceSession?.clear();
     clearInputInjection();
     showFinalSummary(null);
     currentSteps = [];
@@ -2414,6 +2438,7 @@ const executeNormalCode = function(action, attempt){
 
 editor.on('cursorActivity', updateCursor);
 editor.on('change', () => {
+  normalTraceSession?.clear();
   inputConsumption.reset();
   ++functionAssistEditGeneration;
   const hadFunctionState = discardFunctionAssist();
@@ -2422,6 +2447,7 @@ editor.on('change', () => {
   if($('sample-select').value) $('sample-select').value = '';
 });
 scanfInput.addEventListener('input', () => {
+  normalTraceSession?.clear(true);
   inputConsumption.edit();
   ++functionAssistInputGeneration;
   if(canContinueFunctionInput(functionAssistAttempt)){
@@ -2462,7 +2488,7 @@ scanfInput.addEventListener('input', () => {
     $('feedback').textContent = message;
   }else if(hadFunctionState || resultCode !== null || errorLines.size || waitingCode !== null || pendingRunSuccess || pendingInputInjection){
     // まだ表示されていないSweepの結果やERRORには、従来の無効化を適用します。
-    invalidateResult(message);
+    invalidateResult(message, true);
     $('feedback').textContent = message;
   }
 });
