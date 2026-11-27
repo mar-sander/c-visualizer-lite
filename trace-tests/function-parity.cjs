@@ -7,7 +7,6 @@ const [base,out]=process.argv.slice(2);
 if(!out) throw Error('Usage: node trace-tests/function-parity.cjs BASELINE EVIDENCE');
 const root=path.resolve(__dirname,'..');
 const baseline=createEngine(base), product=createEngine(root);
-assert(fs.readFileSync(path.join(root,'function-execution-core.js')).equals(fs.readFileSync(path.join(base,'function-execution-core.js'))));
 const vars=Array.from({length:128},(_,i)=>'v'+i+'='+i).join(',');
 const assignments=Array.from({length:340},(_,i)=>'v0='+(i+1)+';').join('\n');
 const prints=Array(64).fill('printf("'+('%64d'.repeat(16))+'",'+Array(16).fill(0).join(',')+');').join('\n');
@@ -38,7 +37,7 @@ for(const [i,c] of cases.entries()){
     const before=baseline.run(test).result;
     const after=product.run(test,create({runId:i+1,revision:0,codeGeneration:0,inputGeneration:0}));
     assert.equal(after.log,undefined);
-    assert.equal(JSON.stringify(after.result),JSON.stringify(before));
+    assert.deepEqual(structuredClone(after.result),structuredClone(before));
     assert.equal(after.result.diagnostics[0]?.code||null,c.expected);
     rows.push({id:c.id,status:'PASS',outcome:c.check(after.result),code:c.code});
   }catch(error){

@@ -13,8 +13,11 @@ const FunctionExecutionCore = (() => {
     }
   }
 
-  function execute(source, options = {}){return SafeMathBuiltins.withBudget(()=>executeUnchecked(source,options));}
-  function executeUnchecked(source, options = {}){
+  function execute(source, options = {}, trace = null){
+    return SafeMathBuiltins.withBudget(()=>executeUnchecked(source,options,trace));
+  }
+  function executeUnchecked(source, options = {}, trace = null){
+    if(trace && typeof LiteFunctionTrace === 'undefined') trace=null;
     const main = {functionName:'main', scopeId:'main', callId:0, callLineNo:null, state:createMainExecutionState()};
     let active = main, output = '', callCount = 0, statementsExecuted = 0;
     let snapshotCells = 0, outputSnapshotCharacters = 0, catalog = null, lineStarts = [0];
@@ -54,7 +57,7 @@ const FunctionExecutionCore = (() => {
         scopesAtStep, outputAtStep, ...extra,
         range:range ? {start:{...range.start},end:{...range.end}} : null};
     }
-    function emit(functionEvent, statement, extra = {}, {frame = active, write, stdout = '', nextInputIndex} = {}){
+    function emit(functionEvent, statement, extra = {}, {frame = active, write, stdout = '', nextInputIndex} = {}, traceDetails){
       // 次の状態で必要な予算を確認し、表示用スナップショットも先に組み立てる。
       // ここで失敗した場合、変数・scope・入出力・記録のいずれにも反映しない。
       const outputLength = output.length + stdout.length;
@@ -76,6 +79,10 @@ const FunctionExecutionCore = (() => {
       steps.push(step);
       snapshotCells += cells;
       outputSnapshotCharacters += outputLength;
+      // 観測は成功STEPと全副作用を確定した後。打切り後はフックを呼ばない。
+      if(trace && !LiteFunctionTrace.observe(trace,step,{write,lineIndex:inputIndex-1,inputOrdinal:successfulScanfCount,...traceDetails})){
+        trace=null;
+      }
     }
     function copyVariables(variables){
       return variables.map(variable => ({...variable}));
@@ -337,7 +344,8 @@ const FunctionExecutionCore = (() => {
       });
       if(callCount>=limits.calls) fault('CALL_LIMIT','関数呼出数が開発用上限に達しました。',statement,'runtime',true);
       const callId=++callCount;
-      emit('call',statement,{callId,calleeName:fn.name,argumentBindings:bindings.map(b=>({...b}))});
+      emit('call',statement,{callId,calleeName:fn.name,argumentBindings:bindings.map(b=>({...b}))},
+        undefined,trace?{target,returnType:signature.returnType}:undefined);
       const callee = {functionName:fn.name,scopeId:fn.name+'#'+callId,callId,callLineNo:statement.lineNo,state:createMainExecutionState()};
       parameters.forEach((param,i)=>declareExecutionScalar(callee.state,param.name,bindings[i].value,param.type));
       emit('arguments',statement,{lineNo:fn.definitions[0].headerRange.start.line,range:fn.definitions[0].headerRange,
@@ -348,7 +356,8 @@ const FunctionExecutionCore = (() => {
         if(node.kind==='branch'){
           if(!containsMathFunctionCandidate(node.condition))for(const operand of node.operands)expressionValue(operand,active,node,false);
           const evaluated=expressionValue(node.condition,active,node,false),conditionMet=evaluated.value!==0;
-          emit('branch-decision',node,{branchDecision:{condition:node.condition,conditionMet,selectedBranch:conditionMet?'if':'else',comparison:evaluated.comparison ? {...evaluated.comparison} : null},...expressionMetadata(evaluated)});
+          emit('branch-decision',node,{branchDecision:{condition:node.condition,conditionMet,selectedBranch:conditionMet?'if':'else',comparison:evaluated.comparison ? {...evaluated.comparison} : null},...expressionMetadata(evaluated)},
+            undefined,trace?{conditionType:evaluated.type,conditionValue:evaluated.value}:undefined);
           node=conditionMet?node.ifReturn:node.elseReturn;tick(node);
         }
         if(node.kind==='declare')declare(active,node);

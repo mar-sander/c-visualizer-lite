@@ -1286,6 +1286,19 @@ function getCurrentNormalTrace(){
   return normalTraceSession.read(functionAssistAttempt);
 }
 
+// 関数TRACEも検証時だけ作り、既存の完了・待ち・停止画面で公開する。
+let functionTraceSession = null;
+function configureFunctionTraceForTest(options){
+  functionTraceSession?.clear();
+  functionTraceSession = options && typeof LiteFunctionTrace !== 'undefined'
+    ? LiteFunctionTrace.createSession(options) : null;
+}
+function getCurrentFunctionTrace(){
+  if(!functionTraceSession || !functionAssistAttempt?.functionPath ||
+    !isFunctionAssistAttemptCurrent(functionAssistAttempt)) return null;
+  return functionTraceSession.read(functionAssistAttempt);
+}
+
 function hasCurrentResult(){
   return !resultInputDirty && finalState !== null && resultCode === editor.getValue() &&
     resultScanfInput === scanfInput.value;
@@ -1899,6 +1912,7 @@ let functionAssistAttempt = null;
 let functionAssistResult = null;
 
 const discardFunctionAssist = function(){
+  functionTraceSession?.clear();
   const hadFunctionState = !!functionAssistResult || !!functionAssistAttempt?.functionPath;
   if(functionAssistAttempt) functionAssistAttempt.cancelled = true;
   functionAssistAttempt = null;
@@ -2056,9 +2070,12 @@ let executeConfirmedFunctionAssist = function(attempt, action = 'run'){
   attempt.pendingFrom = attempt.status;
   attempt.status = action === 'input' ? 'INPUT_PENDING' : 'FUNCTION';
   attempt.viewSurface = null;
+  const traceAttempt = functionTraceSession?.begin(action,attempt,operationToken);
   let result;
   try{
-    result = FunctionExecutionCore.execute(attempt.code, {input:inputSnapshot});
+    result = traceAttempt?.observer
+      ? FunctionExecutionCore.execute(attempt.code,{input:inputSnapshot},traceAttempt.observer)
+      : FunctionExecutionCore.execute(attempt.code,{input:inputSnapshot});
   }catch(_error){
     result = {ok:false, output:'', variables:[], steps:[], diagnostics:[{
       lineNo:1, code:'FUNCTION_EXECUTION_UNAVAILABLE',
@@ -2066,6 +2083,7 @@ let executeConfirmedFunctionAssist = function(attempt, action = 'run'){
     }]};
   }
   if(!isFunctionAssistAttemptCurrent(attempt)) return;
+  const traceLog = traceAttempt?.observer ? LiteFunctionTrace.finish(traceAttempt.observer,result) : null;
   clearFunctionAssistDisplay();
   const adapted = adaptFunctionAssistResult(result);
   if(result.status === 'waiting-input'){
@@ -2073,6 +2091,7 @@ let executeConfirmedFunctionAssist = function(attempt, action = 'run'){
       if(!isFunctionAssistAttemptCurrent(attempt) || !hasFunctionInputHosts(attempt) || attempt.operationToken !== operationToken || !attempt.approved ||
         (attempt.surface && (!attempt.surface.isConnected || !flow.contains(attempt.surface)))) return;
       showFunctionInputWaiting(result, attempt);
+      traceAttempt?.publish(traceLog);
     };
     if(action === 'input' && result.steps.some(step => step.scanfInput)){
       showAnalysisPending();attempt.surface = flow.firstElementChild;
@@ -2085,6 +2104,7 @@ let executeConfirmedFunctionAssist = function(attempt, action = 'run'){
     attempt.viewSurface = null;attempt.completedResult = null;
     const warnings = showFailure(adapted);
     saveHistory(attempt.code, 'check', adapted, warnings);
+    traceAttempt?.publish(traceLog);
     return;
   }
   functionAssistResult = result;
@@ -2104,6 +2124,7 @@ let executeConfirmedFunctionAssist = function(attempt, action = 'run'){
     showFinalSummary(finalState);markJumpableLines();resultRevealPending = true;
     showResultPage();
     if(!sameCompletedInput) saveHistory(attempt.code, 'result', adapted);
+    traceAttempt?.publish(traceLog);
   };
   if(action === 'input')playInputInjection(complete);
   else playRunSuccessFeedback(complete);
@@ -2448,6 +2469,7 @@ editor.on('change', () => {
 });
 scanfInput.addEventListener('input', () => {
   normalTraceSession?.clear(true);
+  functionTraceSession?.clear(true);
   inputConsumption.edit();
   ++functionAssistInputGeneration;
   if(canContinueFunctionInput(functionAssistAttempt)){
