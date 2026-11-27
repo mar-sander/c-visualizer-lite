@@ -2070,12 +2070,13 @@ let executeConfirmedFunctionAssist = function(attempt, action = 'run'){
   attempt.pendingFrom = attempt.status;
   attempt.status = action === 'input' ? 'INPUT_PENDING' : 'FUNCTION';
   attempt.viewSurface = null;
-  const traceAttempt = functionTraceSession?.begin(action,attempt,operationToken);
+  const traceAttempt = typeof functionTraceSession === 'undefined'
+    ? null : functionTraceSession?.begin(action,attempt,operationToken);
   let result;
   try{
     result = traceAttempt?.observer
       ? FunctionExecutionCore.execute(attempt.code,{input:inputSnapshot},traceAttempt.observer)
-      : FunctionExecutionCore.execute(attempt.code,{input:inputSnapshot});
+      : FunctionExecutionCore.execute(attempt.code, {input:inputSnapshot});
   }catch(_error){
     result = {ok:false, output:'', variables:[], steps:[], diagnostics:[{
       lineNo:1, code:'FUNCTION_EXECUTION_UNAVAILABLE',
