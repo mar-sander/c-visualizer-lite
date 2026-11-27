@@ -103,9 +103,9 @@ const LiteTraceCore = (() => {
   }
 
   function freezeTree(value){
-    if(value && typeof value === 'object' && !Object.isFrozen(value)){
+    if(value && typeof value === 'object'){
       for(const child of Object.values(value)) freezeTree(child);
-      Object.freeze(value);
+      if(!Object.isFrozen(value)) Object.freeze(value);
     }
     return value;
   }
@@ -185,12 +185,15 @@ const LiteTraceCore = (() => {
       !packedNumber(d.value,d.type) || d.result !== (d.value !== 0 && !negativeZero(d.value))) invalid('condition value');
     if(event.kind === 'loop-condition'){
       if(!['body','exit','limit'].includes(d.next) || d.result === (d.next === 'exit')) invalid('condition action');
-    }else if(own(d,'next')) invalid('branch next');
+    }else if(own(d,'next') || own(d,'selected') && !(d.result
+      ? ['if','else-if'].includes(d.selected)
+      : ['next','else','none'].includes(d.selected)) ||
+      own(d,'chainIndex') && !integer(d.chainIndex,0,2000)) invalid('branch selection');
   }
 
   function checkAccesses(event,state,arrays){
     if(event.accesses === undefined){
-      if(own(event,'accessOrder')) invalid('access order without accesses');
+      if(own(event,'accessOrder') || event.kind === 'array-write') invalid('missing array access');
       return;
     }
     if(!['evaluation','array-view'].includes(event.accessOrder) || !Array.isArray(event.accesses) ||
@@ -212,6 +215,19 @@ const LiteTraceCore = (() => {
     }
     if(event.kind === 'array-write' && (event.accesses.at(-1)?.mode !== 'write' ||
       event.accesses.filter(access=>access.mode === 'write').length !== 1)) invalid('array write access order');
+  }
+
+  // 既に記録した入力文字列と格納値を照合する。Cの式やプログラムは実行しない。
+  function matchesInput(raw,type,cell){
+    // CRLFは実行側で先に正規化する。単独CRはrawに残り得る。
+    if(raw.includes('\n') || cell?.state !== 'value') return false;
+    if(type === 'char') return raw.length === 1 && raw.charCodeAt(0) === cell.value;
+    const value = raw.trim();
+    const pattern = type === 'int' ? /^[-+]?\d+$/ : /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+    if(!pattern.test(value)) return false;
+    const number = Number(value);
+    const stored = type === 'float' ? Math.fround(number) : type === 'int' && number === 0 ? 0 : number;
+    return same(cell,{state:'value',value:valueOf(stored)});
   }
 
   function applyControl(event,stack,visits){
@@ -254,6 +270,7 @@ const LiteTraceCore = (() => {
     }else if(kind === 'loop-exit'){
       if(!loop || line !== loop.header || !EXIT.has(event.reason) ||
         (event.reason === 'condition-false' && loop.phase !== 'exit') ||
+        (loop.phase === 'exit' && event.reason !== 'condition-false') ||
         (event.reason === 'break' && loop.phase !== 'break') ||
         (event.reason === 'safety-limit' && loop.phase !== 'limit' && loop.propagated !== 'safety-limit') ||
         (loop.phase === 'break' && !['break','aborted'].includes(event.reason))) invalid('loop exit');
@@ -268,9 +285,10 @@ const LiteTraceCore = (() => {
 
   function inspect(doc){
     checkEnvelope(doc);
-    const state = new Map(), arrays = new Map(), stack = [], originals = new Set(), flow = new Map(), headers = new Map(), forEntries = new Map();
+    const state = new Map(), arrays = new Map(), stack = [], originals = new Set(), flow = new Map();
+    const headers = new Set(), closedIterations = new Map(), forEntries = new Map();
     let visits = 0, usedBytes = 0, cells = 0, previousStep = 0, outputLength = 0, inputOrdinal = 0;
-    let programEnded = false, inputWaiting = false, lastInputLine = -1;
+    let programEnded = false, inputWaitLine = null, lastInputLine = -1;
     for(const [index,event] of doc.events.entries()){
       if(!shape(event,['seq','line','kind','path'],['originalStep','writes','delta','accesses','accessOrder',
         'decision','stdout','input','request','loop','reason','iteration','computation','initialization','math','cast']) ||
@@ -281,7 +299,7 @@ const LiteTraceCore = (() => {
       const boundary = BOUNDARIES.has(event.kind);
       if(boundary ? own(event,'originalStep') : !integer(event.originalStep,previousStep+1,MAX_FLOW)) invalid('STEP origin');
       if(!boundary){
-        if(programEnded || inputWaiting) invalid('event after program end or input wait');
+        if(programEnded || inputWaitLine !== null) invalid('event after program end or input wait');
         originals.add(event.originalStep);
         previousStep = event.originalStep;
       }
@@ -297,18 +315,18 @@ const LiteTraceCore = (() => {
       if(event.kind === 'scanf'){
         const input=event.input;
         const write=event.writes?.[0];
-        if(!shape(input,['specifier','target','type','raw','lineIndex','ordinal']) || input.target !== write?.name ||
+        if(event.path.length || !shape(input,['specifier','target','type','raw','lineIndex','ordinal']) || input.target !== write?.name ||
           input.type !== write?.type || input.specifier !== {int:'%d',char:'%c',float:'%f',double:'%lf'}[input.type] ||
-          !text(input.raw,60000) || input.ordinal !== ++inputOrdinal ||
+          !text(input.raw,60000) || !matchesInput(input.raw,input.type,write.after) || input.ordinal !== ++inputOrdinal ||
           !integer(input.lineIndex,lastInputLine+1,60000)) invalid('scanf input');
         lastInputLine = input.lineIndex;
       }else if(own(event,'input')) invalid('input context');
       if(event.kind === 'input-wait'){
         const request=event.request;
-        if(!shape(request,['specifier','target','type','ordinal']) || !name(request.target) ||
+        if(event.path.length || !shape(request,['specifier','target','type','ordinal']) || !name(request.target) ||
           request.specifier !== {int:'%d',char:'%c',float:'%f',double:'%lf'}[request.type] ||
           request.ordinal !== inputOrdinal+1 || state.get('main:'+request.target)?.type !== request.type) invalid('input request');
-        inputWaiting = true;
+        inputWaitLine = event.line;
       }else if(own(event,'request')) invalid('request context');
       if(event.kind === 'program-end') programEnded = true;
       if(own(event,'computation')){
@@ -325,17 +343,20 @@ const LiteTraceCore = (() => {
         const entered=active.kind==='for' ? forEntries.get(active.header)||0 : active.iteration||0;
         if(event.decision.result && (event.decision.next==='limit')!==(entered===500)) invalid('loop safety count');
       }
+      const closing = event.kind === 'loop-exit' ? stack.at(-1) : null;
       visits = applyControl(event,stack,visits);
       if(event.kind==='loop-enter') {
-        const key=event.loop.kind+':'+event.line;
-        if(!headers.has(key)) headers.set(key,0);
+        headers.add(event.loop.kind+':'+event.line);
       }
       if(event.kind==='body-enter'){
-        const key=stack.at(-1).kind+':'+event.line;
-        headers.set(key,Math.max(headers.get(key),event.iteration));
         if(stack.at(-1).kind==='for') forEntries.set(event.line,(forEntries.get(event.line)||0)+1);
       }
       if(event.kind==='loop-exit'){
+        if(doc.coverage.complete && closing.iteration >= 7){
+          const key=closing.kind+':'+closing.header;
+          if(!closedIterations.has(key)) closedIterations.set(key,[]);
+          closedIterations.get(key).push(closing.iteration);
+        }
         if(event.reason==='aborted' && doc.execution.reason!=='recording-budget' ||
            ENGINE_ERRORS.has(event.reason) && event.reason!==doc.execution.reason ||
            event.reason==='safety-limit' && doc.execution.reason!=='safety-limit' ||
@@ -346,10 +367,13 @@ const LiteTraceCore = (() => {
       if(charge > MAX_EVENT_BYTES || usedBytes > doc.budget.limits.bytes || cells > doc.budget.limits.cells) invalid('actual recording budget');
     }
     if(doc.coverage.complete && stack.length || cells !== doc.budget.cells || usedBytes !== doc.budget.bytes ||
-      doc.execution.state === 'waiting-input' && doc.coverage.complete && !inputWaiting ||
-      inputWaiting && ['completed','diagnostic'].includes(doc.execution.state)) invalid('incomplete or inconsistent record');
+      doc.execution.state === 'waiting-input' && doc.coverage.complete && inputWaitLine === null ||
+      inputWaitLine !== null && (doc.execution.state !== 'waiting-input' || doc.execution.line !== inputWaitLine)){
+      invalid('incomplete or inconsistent record');
+    }
 
     let lastDisplay=0, lastOriginal=0;
+    const omissions = new Map();
     for(const link of doc.flow){
       if(!record(link) || !integer(link.display,lastDisplay+1,MAX_FLOW)) invalid('FLOW display order');
       lastDisplay = link.display;
@@ -357,15 +381,26 @@ const LiteTraceCore = (() => {
         const range = link.omission;
         if(!shape(link,['display','omission']) || !shape(range,['kind','first','last','sourceLine']) ||
           !['for','while'].includes(range.kind) || range.first!==4 ||
-          !integer(range.last,6,499) || !integer(range.sourceLine,1,2000) ||
-          !headers.has(range.kind+':'+range.sourceLine) ||
-          doc.coverage.complete && !(headers.get(range.kind+':'+range.sourceLine)>range.last)) invalid('FLOW omission');
+          !integer(range.last,6,499) || !integer(range.sourceLine,1,2000)) invalid('FLOW omission');
+        const key=range.kind+':'+range.sourceLine;
+        if(!headers.has(key)) invalid('FLOW omission');
+        if(doc.coverage.complete){
+          if(!omissions.has(key)) omissions.set(key,[]);
+          omissions.get(key).push(range.last);
+        }
       }else {
         if(!shape(link,['display','original']) || !integer(link.original,lastOriginal+1,MAX_FLOW) ||
           !originals.has(link.original)) invalid('FLOW origin');
         flow.set(link.original,link.display);
         lastOriginal = link.original;
       }
+    }
+    // 完全な記録では、省略表示1行ごとに別々の実行visitが必要になる。
+    // 上限打切り中は終了未収録のvisitの回数を推定しない。
+    for(const [key,requests] of omissions){
+      const candidates=(closedIterations.get(key) || []).sort((a,b)=>b-a);
+      requests.sort((a,b)=>b-a);
+      if(requests.some((last,index)=>!(candidates[index]>last))) invalid('FLOW omission visit');
     }
     return {flow, known:new Set(state.keys()), arrayLengths:arrays};
   }
@@ -464,6 +499,14 @@ const LiteTraceCore = (() => {
       if(event.kind === 'loop-exit'){
         if(loop.row) liveRows--;
         loops.delete(visit);
+      }
+    }
+    if(table === 'loops' && !doc.coverage.complete){
+      // 未収録の境界と、判定・breakにより実行されない境界を区別する。
+      for(const {row,meta} of loops.values()){
+        if(!row || !row.condition || ['break','safety-limit'].includes(row.end)) continue;
+        if(row.iteration === null) row.bodyBefore = row.bodyAfter = UNRECORDED;
+        if(meta.kind === 'for' && row.updateSeq === null) row.updateAfter = UNRECORDED;
       }
     }
     return freezeTree({schema:'lite-trace-table/1',table,runId:doc.runId,revision:doc.revision,
