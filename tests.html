@@ -4829,6 +4829,13 @@
       return frame;
     }
 
+    function enterFirstUiStep(doc){
+      doc.querySelector('.result-flow-button').click();
+      const traceNext=doc.querySelector('.trace-next');
+      traceNext?.click();
+      return traceNext!==null;
+    }
+
     // 製品画面を別フレームで動かし、説明と判定カードの両立を確認します。
     async function checkDecisionUiCases(){
       const cases = [
@@ -4905,7 +4912,7 @@
             ui.eval(`activeStep = ${index}; renderStep()`);
             const children = [...doc.getElementById('flow-content').children];
             const order = ['step-top', 'step-track', 'step-code', 'flow-detail', 'decision-card', 'next-line'];
-            if(children.map(item => item.className).join('|') !== order.join('|')) failures.push('FLOWの表示順が違います');
+            if(children.map(item => item.className === 'step-top trace-step-heading' ? 'step-top' : item.className).join('|') !== order.join('|')) failures.push('FLOWの表示順が違います');
             const detail = doc.querySelector('.flow-detail');
             if(detail?.querySelector('small')?.textContent !== 'コードは何をしてる？') failures.push('説明見出しがありません');
             for(const word of testCase.explanation){
@@ -6731,7 +6738,7 @@
               await waitForUiResult(ui);
               const steps=ui.cVisualizerLiteResult.steps,frozen=JSON.stringify(steps);
               if(steps.filter(s=>s.loopDecision?.kind==='while').length!==test.expect.phase2.decisions.length)failures.push('UI対象のWHILE判定metadataが欠落');
-              doc.querySelector('.result-flow-button').click();
+              enterFirstUiStep(doc);
               for(let index=0;index<steps.length;index++){
                 const step=steps[index],d=step.loopDecision;
                 const card=doc.querySelector('#flow-content .while-decision-card');
@@ -8293,7 +8300,7 @@
             await waitForUiResult(ui);
             const steps=ui.cVisualizerLiteResult.steps;
             const frozen=JSON.stringify(steps);
-            doc.querySelector('.result-flow-button').click();
+            enterFirstUiStep(doc);
             for(const [index,step] of steps.entries()){
               if(!step.text.includes('省略'))continue;
               ui.eval('activeStep = '+index+'; renderStep()');
@@ -8309,8 +8316,9 @@
             }
             ui.eval('activeStep = '+(steps.length-1)+'; renderStep()');doc.getElementById('step-next').click();
             if(!doc.querySelector('.result-state'))failures.push('最後からRESULTに戻れない');
-            doc.querySelector('.result-flow-button').click();doc.getElementById('step-prev').click();
-            if(!doc.querySelector('.result-state'))failures.push('先頭からRESULTに戻れない');
+            const enteredFromTrace=enterFirstUiStep(doc);
+            doc.getElementById('step-prev').click();
+            if(!doc.querySelector(enteredFromTrace ? '.trace-notebook' : '.result-state'))failures.push('先頭の前画面へ戻れない');
             if(JSON.stringify(steps)!==frozen)failures.push('往復操作がsnapshotを変更した');
           }catch(e){failures.push(String(e));}
           if(errors.length)failures.push(...errors.splice(0));
@@ -8963,11 +8971,12 @@
           if(step.stepKind==='loop-omission')ok=ok&&doc.querySelector('#flow-content .scalar-variable-value')?.textContent==='9'&&!doc.querySelector('#flow-content [data-access]');
           return ok;
         }
-        doc.querySelector('.result-flow-button').click();let forward=true,backward=true;
+        enterFirstUiStep(doc);let forward=true,backward=true;
         for(let i=0;i<r.steps.length;i++){forward=observe(i)&&forward;doc.getElementById('step-next').click();}
         record('全STEP前進: 出力・時点配列・固定添字・強調',forward&&!!doc.querySelector('.result-state'));
-        doc.querySelector('.result-flow-button').click();for(let i=1;i<r.steps.length;i++)doc.getElementById('step-next').click();
+        const enteredFromTrace=enterFirstUiStep(doc);for(let i=1;i<r.steps.length;i++)doc.getElementById('step-next').click();
         for(let i=r.steps.length-1;i>=0;i--){backward=observe(i)&&backward;doc.getElementById('step-prev').click();}
+        if(enteredFromTrace) doc.querySelector('.trace-back')?.click();
         record('全STEP後退: 省略前後の復元・データ不変',backward&&JSON.stringify(r)===frozen);
         record('RESULT・VARIABLES: 最終状態と強調解除',same(values(doc.querySelector('#flow-content')),Array.from({length:10},(_,i)=>String(i*10)))&&same(values(doc.querySelector('#summary-variables')),Array.from({length:10},(_,i)=>String(i*10)))&&!doc.querySelector('.result-state [data-access],#summary-variables [data-access]'));
         const entry=get('historyEntries[0]'),archive=JSON.stringify({version:1,entries:[entry]});
@@ -9035,10 +9044,10 @@
           const code=n===10?makeMainCode('int i, '+v+', data[10] = {'+values.join(',')+'};\n'+v+' = data[0];\nfor(i = 0; i < 10; i++){\nif('+v+(min?' >':' <')+' data[i]){\n'+v+' = data[i];\n}\n}\nreturn 0;'):makeMainCode(body);
           cm.setValue(code);ui.executeCode('input');await waitForUiResult(ui);const r=ui.cVisualizerLiteResult,frozen=JSON.stringify(r);record(v+' '+n+' RUN',!r.hasWarnings);
           const observe=k=>{const step=r.steps[k],cards=[...doc.querySelectorAll('#flow-content .lite-array-card')],views=step.arrayViews||[];return cards.length===views.length&&views.every((view,j)=>same([...cards[j].querySelectorAll('.lite-array-value')].map(x=>x.textContent),view.values.map((x,i)=>view.initialized[i]?String(x):'—'))&&(!view.accesses[0]||cards[j].querySelector('[data-access="read"]')?.textContent.includes(String(view.accesses[0].value))))&&doc.getElementById('output-value').textContent===(step.outputAtStep||'—');};
-          doc.querySelector('.result-flow-button').click();let forward=true,backward=true;
+          enterFirstUiStep(doc);let forward=true,backward=true;
           for(let k=0;k<r.steps.length;k++){forward=observe(k)&&forward;doc.getElementById('step-next').click();}
           record(v+' '+n+' 全STEP前進とRESULT',forward&&!!doc.querySelector('.result-state'));
-          doc.querySelector('.result-flow-button').click();for(let k=1;k<r.steps.length;k++)doc.getElementById('step-next').click();
+          enterFirstUiStep(doc);for(let k=1;k<r.steps.length;k++)doc.getElementById('step-next').click();
           for(let k=r.steps.length-1;k>=0;k--){backward=observe(k)&&backward;doc.getElementById('step-prev').click();}
           record(v+' '+n+' 全STEP後退・snapshot不変',backward&&JSON.stringify(r)===frozen);
           const entry=ui.eval('historyEntries[0]');record(v+' '+n+' 履歴最終値・JSON往復',entry.code===code&&entry.variables.some(([name,value])=>name===v&&value===new Map(r.variables).get(v))&&same(ui.parseHistoryImport(JSON.stringify({version:1,entries:[entry]}))[0].variables,entry.variables));
@@ -9087,8 +9096,8 @@
         for(const values of [[75,26,93,49,100],[1,2,3,4,5,6,7,8,9]]){
           const code=array4Code(values,false,'kokugo');cm.setValue(code);ui.executeCode('input');await waitForUiResult(ui);const r=ui.cVisualizerLiteResult,frozen=JSON.stringify(r);record(values.length+' RUN',!r.hasWarnings);
           const observe=k=>{const step=r.steps[k],cards=[...doc.querySelectorAll('#flow-content .lite-array-card')];return cards.length===(step.arrayViews||[]).length&&(step.arrayViews||[]).every((view,j)=>same([...cards[j].querySelectorAll('.lite-array-value')].map(el=>el.textContent),view.values.map((v,i)=>view.initialized[i]?String(v):'—'))&&view.accesses.every(a=>{const cell=cards[j].querySelectorAll('.lite-array-cell')[a.index];return cell?.textContent.includes(a.role||(a.mode==='read'?'参照':'代入'))}))&&doc.getElementById('output-value').textContent===(step.outputAtStep||'—');};
-          doc.querySelector('.result-flow-button').click();let forward=true,back=true;for(let k=0;k<r.steps.length;k++){forward=observe(k)&&forward;if(r.steps[k].branchDecision){const context=doc.querySelector('.array-loop-context')?.textContent||'';forward=forward&&context.includes('外側for')&&context.includes('内側for')&&context.includes('i = ')&&context.includes('j = ');}doc.getElementById('step-next').click();}record(values.length+' 全STEP前進・反復位置・役割・配列・出力',forward);
-          doc.querySelector('.result-flow-button').click();for(let k=1;k<r.steps.length;k++)doc.getElementById('step-next').click();for(let k=r.steps.length-1;k>=0;k--){back=observe(k)&&back;doc.getElementById('step-prev').click();}record(values.length+' 全STEP後退・不変性',back&&JSON.stringify(r)===frozen);
+          enterFirstUiStep(doc);let forward=true,back=true;for(let k=0;k<r.steps.length;k++){forward=observe(k)&&forward;if(r.steps[k].branchDecision){const context=doc.querySelector('.array-loop-context')?.textContent||'';forward=forward&&context.includes('外側for')&&context.includes('内側for')&&context.includes('i = ')&&context.includes('j = ');}doc.getElementById('step-next').click();}record(values.length+' 全STEP前進・反復位置・役割・配列・出力',forward);
+          enterFirstUiStep(doc);for(let k=1;k<r.steps.length;k++)doc.getElementById('step-next').click();for(let k=r.steps.length-1;k>=0;k--){back=observe(k)&&back;doc.getElementById('step-prev').click();}record(values.length+' 全STEP後退・不変性',back&&JSON.stringify(r)===frozen);
           const entry=ui.eval('historyEntries[0]');record(values.length+' 履歴・JSON・最終配列',entry.code===code&&entry.output===r.output&&entry.variables.some(([name,value])=>name==='kokugo (int['+values.length+'])'&&value==='['+r.arrays[0].values.join(', ')+']')&&same(ui.parseHistoryImport(JSON.stringify({version:1,entries:[entry]}))[0].variables,entry.variables));
           record(values.length+' 圧縮STEP',r.steps.some(s=>s.stepKind==='loop-omission')===(values.length===9));
         }

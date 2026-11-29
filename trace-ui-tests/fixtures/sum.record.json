@@ -1,0 +1,959 @@
+{
+  "schema": "lite-trace/1",
+  "runId": 1,
+  "revision": 0,
+  "codeGeneration": 0,
+  "inputGeneration": 0,
+  "route": "normal",
+  "events": [
+    {
+      "seq": 1,
+      "kind": "declare",
+      "line": 3,
+      "path": [],
+      "originalStep": 1,
+      "writes": [
+        {
+          "id": "main:i",
+          "name": "i",
+          "type": "int",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "uninitialized"
+          }
+        }
+      ],
+      "delta": [
+        {
+          "id": "main:i",
+          "cell": {
+            "state": "uninitialized"
+          }
+        }
+      ]
+    },
+    {
+      "seq": 2,
+      "kind": "declare",
+      "line": 3,
+      "path": [],
+      "originalStep": 2,
+      "initialization": {
+        "name": "s",
+        "expression": "0",
+        "sourceType": "int",
+        "sourceValue": 0,
+        "sourceDisplay": "0",
+        "targetType": "int",
+        "targetValue": 0,
+        "targetDisplay": "0"
+      },
+      "writes": [
+        {
+          "id": "main:s",
+          "name": "s",
+          "type": "int",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "value",
+            "value": 0
+          }
+        }
+      ],
+      "delta": [
+        {
+          "id": "main:s",
+          "cell": {
+            "state": "value",
+            "value": 0
+          }
+        }
+      ]
+    },
+    {
+      "seq": 3,
+      "kind": "loop-enter",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": null
+        }
+      ],
+      "loop": {
+        "id": 1,
+        "kind": "for",
+        "header": 4,
+        "end": 6,
+        "parent": null,
+        "parentIteration": null
+      }
+    },
+    {
+      "seq": 4,
+      "kind": "for-init",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": null
+        }
+      ],
+      "originalStep": 3,
+      "computation": {
+        "expression": "1",
+        "type": "int",
+        "value": 1
+      },
+      "writes": [
+        {
+          "id": "main:i",
+          "name": "i",
+          "type": "int",
+          "before": {
+            "state": "uninitialized"
+          },
+          "after": {
+            "state": "value",
+            "value": 1
+          }
+        }
+      ],
+      "delta": [
+        {
+          "id": "main:i",
+          "cell": {
+            "state": "value",
+            "value": 1
+          }
+        }
+      ]
+    },
+    {
+      "seq": 5,
+      "kind": "loop-condition",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": null
+        }
+      ],
+      "originalStep": 4,
+      "decision": {
+        "expression": "i<=5",
+        "result": true,
+        "type": "int",
+        "value": 1,
+        "next": "body",
+        "comparison": {
+          "left": {
+            "source": "i",
+            "display": "1"
+          },
+          "operator": "<=",
+          "right": {
+            "source": "5",
+            "display": "5"
+          }
+        }
+      },
+      "iteration": 1
+    },
+    {
+      "seq": 6,
+      "kind": "body-enter",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 1
+        }
+      ],
+      "iteration": 1
+    },
+    {
+      "seq": 7,
+      "kind": "assign",
+      "line": 5,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 1
+        }
+      ],
+      "originalStep": 5,
+      "computation": {
+        "expression": "s+i",
+        "type": "int",
+        "value": 1
+      },
+      "writes": [
+        {
+          "id": "main:s",
+          "name": "s",
+          "type": "int",
+          "before": {
+            "state": "value",
+            "value": 0
+          },
+          "after": {
+            "state": "value",
+            "value": 1
+          }
+        }
+      ],
+      "delta": [
+        {
+          "id": "main:s",
+          "cell": {
+            "state": "value",
+            "value": 1
+          }
+        }
+      ]
+    },
+    {
+      "seq": 8,
+      "kind": "body-end",
+      "line": 6,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 1
+        }
+      ],
+      "iteration": 1
+    },
+    {
+      "seq": 9,
+      "kind": "for-update",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 1
+        }
+      ],
+      "originalStep": 6,
+      "writes": [
+        {
+          "id": "main:i",
+          "name": "i",
+          "type": "int",
+          "before": {
+            "state": "value",
+            "value": 1
+          },
+          "after": {
+            "state": "value",
+            "value": 2
+          }
+        }
+      ],
+      "delta": [
+        {
+          "id": "main:i",
+          "cell": {
+            "state": "value",
+            "value": 2
+          }
+        }
+      ]
+    },
+    {
+      "seq": 10,
+      "kind": "loop-condition",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 1
+        }
+      ],
+      "originalStep": 7,
+      "decision": {
+        "expression": "i<=5",
+        "result": true,
+        "type": "int",
+        "value": 1,
+        "next": "body",
+        "comparison": {
+          "left": {
+            "source": "i",
+            "display": "2"
+          },
+          "operator": "<=",
+          "right": {
+            "source": "5",
+            "display": "5"
+          }
+        }
+      },
+      "iteration": 2
+    },
+    {
+      "seq": 11,
+      "kind": "body-enter",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 2
+        }
+      ],
+      "iteration": 2
+    },
+    {
+      "seq": 12,
+      "kind": "assign",
+      "line": 5,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 2
+        }
+      ],
+      "originalStep": 8,
+      "computation": {
+        "expression": "s+i",
+        "type": "int",
+        "value": 3
+      },
+      "writes": [
+        {
+          "id": "main:s",
+          "name": "s",
+          "type": "int",
+          "before": {
+            "state": "value",
+            "value": 1
+          },
+          "after": {
+            "state": "value",
+            "value": 3
+          }
+        }
+      ],
+      "delta": [
+        {
+          "id": "main:s",
+          "cell": {
+            "state": "value",
+            "value": 3
+          }
+        }
+      ]
+    },
+    {
+      "seq": 13,
+      "kind": "body-end",
+      "line": 6,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 2
+        }
+      ],
+      "iteration": 2
+    },
+    {
+      "seq": 14,
+      "kind": "for-update",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 2
+        }
+      ],
+      "originalStep": 9,
+      "writes": [
+        {
+          "id": "main:i",
+          "name": "i",
+          "type": "int",
+          "before": {
+            "state": "value",
+            "value": 2
+          },
+          "after": {
+            "state": "value",
+            "value": 3
+          }
+        }
+      ],
+      "delta": [
+        {
+          "id": "main:i",
+          "cell": {
+            "state": "value",
+            "value": 3
+          }
+        }
+      ]
+    },
+    {
+      "seq": 15,
+      "kind": "loop-condition",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 2
+        }
+      ],
+      "originalStep": 10,
+      "decision": {
+        "expression": "i<=5",
+        "result": true,
+        "type": "int",
+        "value": 1,
+        "next": "body",
+        "comparison": {
+          "left": {
+            "source": "i",
+            "display": "3"
+          },
+          "operator": "<=",
+          "right": {
+            "source": "5",
+            "display": "5"
+          }
+        }
+      },
+      "iteration": 3
+    },
+    {
+      "seq": 16,
+      "kind": "body-enter",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 3
+        }
+      ],
+      "iteration": 3
+    },
+    {
+      "seq": 17,
+      "kind": "assign",
+      "line": 5,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 3
+        }
+      ],
+      "originalStep": 11,
+      "computation": {
+        "expression": "s+i",
+        "type": "int",
+        "value": 6
+      },
+      "writes": [
+        {
+          "id": "main:s",
+          "name": "s",
+          "type": "int",
+          "before": {
+            "state": "value",
+            "value": 3
+          },
+          "after": {
+            "state": "value",
+            "value": 6
+          }
+        }
+      ],
+      "delta": [
+        {
+          "id": "main:s",
+          "cell": {
+            "state": "value",
+            "value": 6
+          }
+        }
+      ]
+    },
+    {
+      "seq": 18,
+      "kind": "body-end",
+      "line": 6,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 3
+        }
+      ],
+      "iteration": 3
+    },
+    {
+      "seq": 19,
+      "kind": "for-update",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 3
+        }
+      ],
+      "originalStep": 12,
+      "writes": [
+        {
+          "id": "main:i",
+          "name": "i",
+          "type": "int",
+          "before": {
+            "state": "value",
+            "value": 3
+          },
+          "after": {
+            "state": "value",
+            "value": 4
+          }
+        }
+      ],
+      "delta": [
+        {
+          "id": "main:i",
+          "cell": {
+            "state": "value",
+            "value": 4
+          }
+        }
+      ]
+    },
+    {
+      "seq": 20,
+      "kind": "loop-condition",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 3
+        }
+      ],
+      "originalStep": 13,
+      "decision": {
+        "expression": "i<=5",
+        "result": true,
+        "type": "int",
+        "value": 1,
+        "next": "body",
+        "comparison": {
+          "left": {
+            "source": "i",
+            "display": "4"
+          },
+          "operator": "<=",
+          "right": {
+            "source": "5",
+            "display": "5"
+          }
+        }
+      },
+      "iteration": 4
+    },
+    {
+      "seq": 21,
+      "kind": "body-enter",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 4
+        }
+      ],
+      "iteration": 4
+    },
+    {
+      "seq": 22,
+      "kind": "assign",
+      "line": 5,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 4
+        }
+      ],
+      "originalStep": 14,
+      "computation": {
+        "expression": "s+i",
+        "type": "int",
+        "value": 10
+      },
+      "writes": [
+        {
+          "id": "main:s",
+          "name": "s",
+          "type": "int",
+          "before": {
+            "state": "value",
+            "value": 6
+          },
+          "after": {
+            "state": "value",
+            "value": 10
+          }
+        }
+      ],
+      "delta": [
+        {
+          "id": "main:s",
+          "cell": {
+            "state": "value",
+            "value": 10
+          }
+        }
+      ]
+    },
+    {
+      "seq": 23,
+      "kind": "body-end",
+      "line": 6,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 4
+        }
+      ],
+      "iteration": 4
+    },
+    {
+      "seq": 24,
+      "kind": "for-update",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 4
+        }
+      ],
+      "originalStep": 15,
+      "writes": [
+        {
+          "id": "main:i",
+          "name": "i",
+          "type": "int",
+          "before": {
+            "state": "value",
+            "value": 4
+          },
+          "after": {
+            "state": "value",
+            "value": 5
+          }
+        }
+      ],
+      "delta": [
+        {
+          "id": "main:i",
+          "cell": {
+            "state": "value",
+            "value": 5
+          }
+        }
+      ]
+    },
+    {
+      "seq": 25,
+      "kind": "loop-condition",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 4
+        }
+      ],
+      "originalStep": 16,
+      "decision": {
+        "expression": "i<=5",
+        "result": true,
+        "type": "int",
+        "value": 1,
+        "next": "body",
+        "comparison": {
+          "left": {
+            "source": "i",
+            "display": "5"
+          },
+          "operator": "<=",
+          "right": {
+            "source": "5",
+            "display": "5"
+          }
+        }
+      },
+      "iteration": 5
+    },
+    {
+      "seq": 26,
+      "kind": "body-enter",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 5
+        }
+      ],
+      "iteration": 5
+    },
+    {
+      "seq": 27,
+      "kind": "assign",
+      "line": 5,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 5
+        }
+      ],
+      "originalStep": 17,
+      "computation": {
+        "expression": "s+i",
+        "type": "int",
+        "value": 15
+      },
+      "writes": [
+        {
+          "id": "main:s",
+          "name": "s",
+          "type": "int",
+          "before": {
+            "state": "value",
+            "value": 10
+          },
+          "after": {
+            "state": "value",
+            "value": 15
+          }
+        }
+      ],
+      "delta": [
+        {
+          "id": "main:s",
+          "cell": {
+            "state": "value",
+            "value": 15
+          }
+        }
+      ]
+    },
+    {
+      "seq": 28,
+      "kind": "body-end",
+      "line": 6,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 5
+        }
+      ],
+      "iteration": 5
+    },
+    {
+      "seq": 29,
+      "kind": "for-update",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 5
+        }
+      ],
+      "originalStep": 18,
+      "writes": [
+        {
+          "id": "main:i",
+          "name": "i",
+          "type": "int",
+          "before": {
+            "state": "value",
+            "value": 5
+          },
+          "after": {
+            "state": "value",
+            "value": 6
+          }
+        }
+      ],
+      "delta": [
+        {
+          "id": "main:i",
+          "cell": {
+            "state": "value",
+            "value": 6
+          }
+        }
+      ]
+    },
+    {
+      "seq": 30,
+      "kind": "loop-condition",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 5
+        }
+      ],
+      "originalStep": 19,
+      "decision": {
+        "expression": "i<=5",
+        "result": false,
+        "type": "int",
+        "value": 0,
+        "next": "exit",
+        "comparison": {
+          "left": {
+            "source": "i",
+            "display": "6"
+          },
+          "operator": "<=",
+          "right": {
+            "source": "5",
+            "display": "5"
+          }
+        }
+      },
+      "iteration": 6
+    },
+    {
+      "seq": 31,
+      "kind": "loop-exit",
+      "line": 4,
+      "path": [
+        {
+          "id": 1,
+          "iteration": 5
+        }
+      ],
+      "reason": "condition-false"
+    },
+    {
+      "seq": 32,
+      "kind": "printf",
+      "line": 7,
+      "path": [],
+      "originalStep": 21,
+      "stdout": "15"
+    },
+    {
+      "seq": 33,
+      "kind": "program-end",
+      "line": 8,
+      "path": [],
+      "originalStep": 22
+    }
+  ],
+  "flow": [
+    {
+      "display": 1,
+      "original": 1
+    },
+    {
+      "display": 2,
+      "original": 2
+    },
+    {
+      "display": 3,
+      "original": 3
+    },
+    {
+      "display": 4,
+      "original": 4
+    },
+    {
+      "display": 5,
+      "original": 5
+    },
+    {
+      "display": 6,
+      "original": 6
+    },
+    {
+      "display": 7,
+      "original": 7
+    },
+    {
+      "display": 8,
+      "original": 8
+    },
+    {
+      "display": 9,
+      "original": 9
+    },
+    {
+      "display": 10,
+      "original": 10
+    },
+    {
+      "display": 11,
+      "original": 11
+    },
+    {
+      "display": 12,
+      "original": 12
+    },
+    {
+      "display": 13,
+      "original": 13
+    },
+    {
+      "display": 14,
+      "original": 14
+    },
+    {
+      "display": 15,
+      "original": 15
+    },
+    {
+      "display": 16,
+      "original": 16
+    },
+    {
+      "display": 17,
+      "original": 17
+    },
+    {
+      "display": 18,
+      "original": 18
+    },
+    {
+      "display": 19,
+      "original": 19
+    },
+    {
+      "display": 21,
+      "original": 21
+    },
+    {
+      "display": 22,
+      "original": 22
+    }
+  ],
+  "execution": {
+    "state": "completed"
+  },
+  "coverage": {
+    "complete": true,
+    "afterSeq": 33,
+    "reason": null
+  },
+  "budget": {
+    "limits": {
+      "events": 4500,
+      "bytes": 1048576,
+      "cells": 80000
+    },
+    "bytes": 6976,
+    "cells": 13,
+    "events": 33
+  }
+}
