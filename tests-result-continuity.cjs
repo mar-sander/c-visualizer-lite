@@ -82,7 +82,8 @@ function samePositions(a,b){assert.deepEqual(a.glyphs.map(g=>[g.ch,g.x,g.y,g.wid
      const duration=durations==='400ms'?900:540;
      await p.clock.runFor(duration/2);
      const during=await snapshot(p,before,'injection-'+width+'-'+index);assert.equal(during.injection,true);samePositions(start,during);
-     if(index===1)await p.screenshot({path:path.join(evidence,'injection-'+width+'.png'),fullPage:true});
+     // Keep viewport screenshot preparation out of the timed prefix geometry checks.
+     // Capture this diagnostic on a separate run, as in the isolated render investigation.
      await p.clock.runFor(duration/2-1);
      const last=await snapshot(p,before,'before-commit-'+width+'-'+index);assert.equal(last.injection,true);samePositions(start,last);
      await p.clock.runFor(1);
