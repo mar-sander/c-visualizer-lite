@@ -1921,8 +1921,10 @@ class NormalRecordingFault extends Error {
     Object.assign(this, {resource, limit, attempted, lineNo});
   }
 }
-function visualizeCode(){return SafeMathBuiltins.withBudget(visualizeCodeUnchecked);}
-function visualizeCodeUnchecked(){
+function visualizeCode(trace = null){
+  return SafeMathBuiltins.withBudget(trace ? () => visualizeCodeUnchecked(trace) : visualizeCodeUnchecked);
+}
+function visualizeCodeUnchecked(trace = null){
   window.cVisualizerLiteResult = null;
   updateCodeEditor();
   const code = document.getElementById('codeInput').value.replace(/\r\n/g, '\n');
@@ -1941,7 +1943,7 @@ function visualizeCodeUnchecked(){
       recordingBudget:{limits:{...NORMAL_RECORDING_LIMITS},used:{steps:0,outputCharacters:0,outputSnapshotCharacters:0,snapshotCells:0,metadataCharacters:0}},
       learningHints:{},diagnostics:[{lineNo:1,title:'総記録量の安全上限で停止',message:text}],warningText:[text]};
     for(const id of ['outputResult','variableState','stepResult','codePreview','hintResult']) document.getElementById(id).textContent = '';
-    return;
+    return trace?.finish(window.cVisualizerLiteResult);
   }
   const scanfValues = String(scanfInput?.value || '')
     .replace(/\r\n/g, '\n')
@@ -2022,11 +2024,13 @@ function visualizeCodeUnchecked(){
   function declareScalar(name, value, type){
     journalScalar(name);
     declareExecutionScalar(mainState, name, value, type);
+    trace?.touch(name, 'declare');
   }
 
   function setScalarValue(name, value){
     journalScalar(name);
     setExecutionScalarValue(mainState, name, value);
+    trace?.touch(name, 'assign');
   }
 
   function getScalarType(name){
@@ -2050,6 +2054,7 @@ function visualizeCodeUnchecked(){
     if(recordingActive) tentativeUndo.push(()=>{if(exists) arrays[name]=old;else delete arrays[name];arrayOrder.length=length;});
     if(!hasOwnSymbol(mainState.arrays, name)) mainState.arrayOrder.push(name);
     mainState.arrays[name] = arrayState;
+    trace?.touch(name, 'array-declare');
   }
 
   function makeArrayView(access, isDeclaration = false){
@@ -2213,6 +2218,8 @@ function visualizeCodeUnchecked(){
     steps.push(step);
     committedOutput = output;
     tentativeUndo.length = 0;
+    // 予算を通過し、製品のundoが確定したSTEPだけを観測する。
+    trace?.normalStep(step, mainState, inputRequest);
     if(markAsExecuted) executedLines.add(lineNo);
   }
 
@@ -2263,6 +2270,7 @@ function visualizeCodeUnchecked(){
     }
     const before = variables[name];
     setScalarValue(name, converted.value);
+    trace?.assignment(contextLabel, result, expr);
     const assigned = scalarDisplay(name);
     const beforeDisplay = before === UNINITIALIZED ? '未初期化' : displayScalarValue(before, getScalarType(name));
     const resolutionExplanation = describeVariableIndexResolution(result.arrayAccess);
@@ -2341,6 +2349,7 @@ function visualizeCodeUnchecked(){
       lineNo,
       `${analysisPrefix}<code>${escapeHtml(update.source)}</code> により、変数 <code>${name}</code> を <code>${Math.abs(delta)}</code> ${direction}、<code>${escapeHtml(beforeDisplay)}</code> から <code>${escapeHtml(afterDisplay)}</code> に更新しました。${conversionText}`
     );
+    trace?.update(contextLabel);
     addStep(lineNo, `${stepPrefix}${name} の中身を ${escapeHtml(beforeDisplay)} から ${escapeHtml(afterDisplay)} に変えました。更新：${escapeHtml(update.source)}${conversionText ? `<br>${escapeHtml(conversionText)}` : ''}`);
     return { ok:true, value:after };
   }
@@ -2592,12 +2601,14 @@ function visualizeCodeUnchecked(){
         const previousValue = location.array.values[location.access.resolvedIndex];
         tentativeUndo.push(()=>{location.array.values[location.access.resolvedIndex]=previousValue;});
         location.array.values[location.access.resolvedIndex] = result.value;
+        trace?.touch(access.name, 'array-write', location.access.resolvedIndex);
         const writeAccess = {
           ...location.access,
           mode:'write',
           previousValue,
           value:result.value
         };
+        if(trace?.active) trace.recordAccess(result.arrayAccesses || [], writeAccess);
         const resolutionExplanation = describeVariableIndexResolution(writeAccess);
         addAnalysis(
           analysis,
@@ -2787,6 +2798,7 @@ function visualizeCodeUnchecked(){
     if(/^return\s+0\s*;$/.test(trimmed)){
       hasReturn = true;
       addAnalysis(analysis, lineNo, 'プログラムを正常に終了するための文です。');
+      trace?.tag('program-end');
       addStep(lineNo, 'プログラムを終了します。');
       return 'program-ended';
     }
@@ -3006,6 +3018,7 @@ function visualizeCodeUnchecked(){
         const charDescriptions = parsedFormat.specifiers
           .map((specifier, i) => specifier.type === 'c' ? escapeHtml(displayScalarValue(values[i], 'char')) : null)
           .filter(value => value !== null);
+        if(trace?.active) trace.recordPrintf(results);
         addStepWithExtra({printfOutput:{text:formatted.text}}, 
           lineNo,
           `${escapeHtml(resolutionExplanation)}画面に「${escapeHtml(visibleText)}」を表示しました。${charDescriptions.length ? ` 文字 ${charDescriptions.join('、')} を出力しました。` : ''}${results.some(r=>r.castConversions?.length || r.mathCalls?.length) ? ' '+escapeHtml(results.map(describeExpressionDetails).filter(Boolean).join(' ')) : ''}`,
@@ -3627,6 +3640,7 @@ function visualizeCodeUnchecked(){
           describeIfBoundaries(node);
           return { status:'normal' };
         }
+        trace?.condition(evaluated);
         const conditionMet = evaluated.value !== 0;
         evaluatedConditions.push({lineNo, condition:branch.condition, result:conditionMet,
           selected:conditionMet ? branch.branchKind : '次の分岐'});
@@ -3727,6 +3741,7 @@ function visualizeCodeUnchecked(){
         );
       }
     }else{
+      trace?.condition(result);
       const conditionMet = result.value !== 0;
       // 判定済みの値をLiteへ渡します。表示側で説明文を再解析しません。
       const comparison = result.comparison;
@@ -4424,6 +4439,18 @@ function visualizeCodeUnchecked(){
   }
 
   function executeWhile(node){
+    if(!trace?.active) return runWhile(node);
+    const visit = trace.beginLoop('while', node);
+    let result;
+    try{
+      result = runWhile(node);
+      return result;
+    }finally{
+      trace.endLoop(visit, result);
+    }
+  }
+
+  function runWhile(node){
     const lineNo = node.startIndex + 1;
     const explanationHistory = createWhileExplanationHistory(node);
     let enteredBodyCount = 0;
@@ -4445,6 +4472,7 @@ function visualizeCodeUnchecked(){
         };
       }
 
+      trace?.condition(conditionResult);
       const conditionMet = conditionResult.value !== 0;
       const conditionExplanation = conditionResult.comparison
         ? describeComparison(conditionResult)
@@ -4510,6 +4538,7 @@ function visualizeCodeUnchecked(){
       addAnalysis(analysis, lineNo, `<strong>while文の条件：</strong> ${conditionExplanation}条件が成立したため、while文の本体へ進みます。`);
       addStep(lineNo, `while文の条件 ${escapeHtml(node.condition)} を判定しました。<br>条件が成立したため、while文の本体へ進みます。`, true, [], null, null, loopDecision);
       enteredBodyCount++;
+      trace?.body('body-enter', enteredBodyCount, lineNo);
 
       for(const bodyItem of node.bodyItems){
         if(bodyItem.type === 'simple'){
@@ -4568,6 +4597,7 @@ function visualizeCodeUnchecked(){
         }
       }
 
+      trace?.body('body-end', enteredBodyCount, node.endIndex + 1);
       addAnalysis(analysis, node.endIndex + 1, 'while文の本体が終わったため、再び条件判定へ戻ります。');
       addStep(node.endIndex + 1, 'while文の本体が終わったため、再び条件判定へ戻ります。');
       explanationHistory.finishIteration(activeIteration);
@@ -5013,6 +5043,18 @@ function visualizeCodeUnchecked(){
   }
 
   function executeFor(node, parentLocation = []){
+    if(!trace?.active) return runFor(node, parentLocation);
+    const visit = trace.beginLoop('for', node);
+    let result;
+    try{
+      result = runFor(node, parentLocation);
+      return result;
+    }finally{
+      trace.endLoop(visit, result);
+    }
+  }
+
+  function runFor(node, parentLocation){
     const lineNo = node.startIndex + 1;
     const explanationHistory = createForExplanationHistory(node, parentLocation);
     const initialization = executeAssignment(
@@ -5050,6 +5092,7 @@ function visualizeCodeUnchecked(){
         };
       }
 
+      trace?.condition(conditionResult);
       const conditionMet = conditionResult.value !== 0;
       const conditionExplanation = conditionResult.comparison
         ? describeComparison(conditionResult)
@@ -5145,6 +5188,7 @@ function visualizeCodeUnchecked(){
 
       iterationCount++;
       forEnteredIterationTotals.set(node.startIndex, enteredIterationTotal + 1);
+      trace?.body('body-enter', iterationCount, lineNo);
       for(const bodyItem of node.bodyItems){
         if(bodyItem.type === 'simple'){
           const index = bodyItem.index;
@@ -5238,6 +5282,7 @@ function visualizeCodeUnchecked(){
         }
       }
 
+      trace?.body('body-end', iterationCount, node.endIndex + 1);
       let updateResult;
       if(node.update.type === 'variable-update'){
         updateResult = executeVariableUpdate(node.update.value, lineNo, 'for文の更新');
@@ -5605,6 +5650,7 @@ function visualizeCodeUnchecked(){
 
   // 圧縮後もSTEP番号が連番になるよう、最終表示の直前に振り直します。
   steps.forEach((item, index) => {
+    if(trace && item.stepKind !== 'safety-stop') trace.flow(item.step, index + 1, item.omittedRange);
     item.step = index + 1;
   });
 
@@ -5682,6 +5728,7 @@ function visualizeCodeUnchecked(){
         return title && detail ? `${title}：${detail}` : (title || detail);
       })
   };
+  return trace?.finish(window.cVisualizerLiteResult);
 }
 
 initializeCodeEditor();

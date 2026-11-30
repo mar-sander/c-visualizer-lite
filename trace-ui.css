@@ -1,0 +1,244 @@
+/* TRACE TABLE and RESULT/FLOW navigation. */
+.trace-notebook .trace-button {
+  max-width:100%;
+  min-height:40px;
+  border:1px solid var(--line-strong);
+  border-radius:3px;
+  padding:6px 10px;
+  background:var(--surface2);
+  color:var(--text);
+  font:inherit;
+}
+.trace-notebook button { touch-action:manipulation; cursor:pointer; }
+.trace-notebook :focus-visible { outline:2px solid var(--accent-yellow); outline-offset:2px; }
+.trace-notebook {
+  container-type:inline-size;
+  min-width:0;
+  max-width:100%;
+  display:grid;
+  gap:16px;
+  margin:0 auto;
+  padding:0 0 10px;
+  color:var(--text);
+  text-align:left;
+}
+.trace-notebook :where(h2,h3,h4,p,dl,dd,ol) { margin:0; }
+.trace-notebook [hidden] { display:none !important; }
+.trace-notice { margin-top:5px; color:var(--muted); font-size:12px; line-height:1.6; overflow-wrap:anywhere; }
+.trace-cut { padding:8px 10px; border-left:2px solid var(--accent-yellow); background:var(--accent-yellow-soft); }
+.trace-root-list, .trace-visit, .trace-page, .trace-inner-list { min-width:0; display:grid; gap:10px; }
+.trace-root-list { gap:18px; }
+.trace-visit {
+  border:1px solid var(--line);
+  padding:12px;
+  background:var(--surface2);
+}
+.trace-visit-head { min-width:0; display:grid; gap:6px; }
+.trace-visit-caption { display:flex; gap:8px; align-items:baseline; }
+.trace-visit-caption :where(h3,h4) {
+  color:var(--accent-yellow);
+  font:750 12px/1.3 ui-monospace,Consolas,monospace;
+  letter-spacing:.09em;
+}
+.trace-visit-caption small { font-size:11px; color:var(--muted); }
+.trace-source {
+  display:block;
+  padding:6px 8px;
+  border-left:2px solid var(--line-strong);
+  background:rgba(0,0,0,.14);
+  font:13px/1.55 ui-monospace,Consolas,monospace;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
+.trace-table-scroll {
+  overflow:auto;
+  max-height:min(65vh, 490px);
+  overscroll-behavior-inline:contain;
+  min-width:0;
+  max-width:100%;
+  border:1px solid var(--line);
+  scroll-padding:4px;
+}
+.trace-grid {
+  width:max-content;
+  min-width:100%;
+  border-spacing:0;
+  font-size:13px;
+  line-height:1.35;
+  text-align:left;
+}
+.trace-grid :where(th,td) {
+  padding:8px 10px;
+  min-height:36px;
+  vertical-align:top;
+  border-right:1px solid var(--line);
+  border-bottom:1px solid var(--line);
+  max-width:244px;
+  overflow-wrap:anywhere;
+}
+.trace-grid :where(th,td):last-child { border-right:0; }
+.trace-grid tbody tr:last-child :where(th,td) { border-bottom:0; }
+.trace-grid thead th { position:sticky; top:0; z-index:1; background:var(--surface-hover); font-weight:750; }
+.trace-grid tbody tr:nth-child(odd) { background:rgba(0,0,0,.14); }
+.trace-grid tbody tr[data-result=no] { background:rgba(255,255,255,.065); }
+.trace-grid tbody th { text-align:right; min-width:2.9rem; }
+.trace-column-time, .trace-cell-note { display:block; margin-top:2px; color:var(--muted); font:11px/1.4 system-ui,sans-serif; }
+.trace-value, .trace-condition, .trace-choice { font-family:ui-monospace,Consolas,monospace; font-variant-numeric:tabular-nums; }
+.trace-condition { min-width:5.5rem; }
+.trace-value { white-space:nowrap; }
+.trace-choice { color:var(--accent-yellow); font-weight:750; }
+[data-result=no] .trace-choice { color:var(--text); }
+.trace-missing { color:var(--muted); font-size:12px; }
+.trace-access-detail { margin-top:2px; font-size:11px; color:var(--muted); }
+.trace-access-detail summary { cursor:pointer; padding-block:5px; min-height:26px; }
+.trace-access-detail ol { padding:0 0 0 18px; min-width:8ch; }
+.trace-navigation, .trace-pages { display:flex; flex-wrap:wrap; gap:6px; align-items:center; justify-content:space-between; }
+.trace-pages { justify-content:flex-end; font-size:12px; }
+.trace-page-range { color:var(--muted); margin-right:auto; }
+.trace-button-small { min-height:32px!important; padding:3px 6px!important; }
+.trace-notebook button:disabled { opacity:.45; cursor:default; }
+.trace-notebook .trace-next { background:var(--accent-yellow); border-color:var(--accent-yellow); color:#171717; }
+.trace-notebook .trace-next:hover { background:var(--accent-yellow-strong); }
+.trace-disclosure-wrap { min-width:0; }
+.trace-disclosure {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) 9px;
+  align-items:center;
+  gap:7px;
+  width:100%;
+  min-height:44px;
+  padding:6px 13px 6px 8px;
+  border:1px solid var(--line-strong);
+  border-radius:3px;
+  text-align:left;
+  color:var(--text);
+  background:rgba(0,0,0,.14);
+  font:inherit;
+  font-size:12px;
+  overflow-wrap:anywhere;
+}
+.trace-disclosure-label { min-width:0; display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 8px; }
+.trace-disclosure small { color:var(--muted); }
+.trace-chevron {
+  width:9px;
+  height:9px;
+  border-right:1px solid currentColor;
+  border-bottom:1px solid currentColor;
+  color:var(--accent-yellow);
+  transform:rotate(45deg);
+  transition:transform 250ms ease;
+}
+.trace-disclosure[aria-expanded=true] .trace-chevron { transform:rotate(225deg); }
+@media (prefers-reduced-motion:reduce) {
+  .trace-chevron { transition:none; }
+}
+.trace-nest-content { min-width:0; padding:6px 0 0 5px; border-left:1px solid var(--line-strong); }
+.trace-exit { display:grid; gap:5px; padding:8px 9px; border-left:2px solid var(--accent-yellow); background:rgba(0,0,0,.15); font-size:12px; }
+.trace-exit p { color:var(--muted); }
+.trace-exit-values { display:flex; gap:2px 14px; flex-wrap:wrap; font:13px/1.35 ui-monospace,Consolas,monospace; }
+.trace-exit-values div { display:flex; gap:5px; min-width:0; overflow-wrap:anywhere; }
+.trace-exit-values dt { color:var(--muted); }
+.trace-exit-values dt::after { content:' ='; }
+.trace-sr-only { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip-path:inset(50%); }
+@container (max-width:390px) {
+  .trace-visit { padding:8px; gap:8px; }
+  .trace-grid :where(th,td) { padding:7px 7px; }
+  .trace-source { font-size:12px; }
+  .trace-disclosure-label small { flex-basis:100%; }
+}
+
+
+.step-top.trace-step-heading {
+  flex-wrap:wrap;
+  gap:0 10px;
+}
+.step-top.trace-step-heading > span:last-child {
+  margin-inline-start:auto;
+  white-space:nowrap;
+}
+.trace-quick-nav {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  min-width:0;
+  column-gap:4px;
+  font-size:11px;
+  font-weight:800;
+  letter-spacing:.08em;
+}
+.step-top .trace-quick-nav { font:inherit; letter-spacing:inherit; }
+.result-state > .trace-quick-nav { justify-content:center; }
+/* 現在地ナビのない入力待ちなどでは既存のRESULTラベルを使う。 */
+.result-state:has(> .trace-quick-nav) > .result-label { display:none; }
+.trace-quick-link, .trace-quick-current {
+  display:inline-flex;
+  align-items:center;
+  min-height:44px;
+  padding:0 6px;
+  white-space:nowrap;
+}
+.trace-quick-link {
+  appearance:none;
+  border:0;
+  background:none;
+  color:var(--muted);
+  font:inherit;
+  letter-spacing:inherit;
+  touch-action:manipulation;
+  cursor:pointer;
+}
+.trace-quick-current { color:var(--accent-yellow); }
+.trace-quick-link:hover { text-decoration:underline; }
+.trace-quick-link:focus-visible { outline:2px solid var(--accent-yellow); outline-offset:-2px; }
+
+/* CODEの見出しは48px。2カラムの通常TRACEは44pxのナビと4pxの間隔で上辺を揃える。 */
+@media (width > 900px) {
+  .flow-content:has(> .trace-notebook > .trace-quick-nav + .trace-root-list) {
+    padding-block-start:0;
+  }
+  .trace-notebook:has(> .trace-quick-nav + .trace-root-list) {
+    row-gap:4px;
+    /* 上部で詰めた18pxを下端に移し、CODEと外側カードを含む共有グリッド行の高さを保つ。 */
+    padding-block-end:28px;
+  }
+  .trace-notebook > .trace-quick-nav + .trace-root-list ~ :not([hidden]) {
+    margin-block-start:12px;
+  }
+  .trace-notebook > .trace-quick-nav:has(+ .trace-root-list) > .trace-quick-current:focus-visible {
+    outline-offset:-2px;
+  }
+}
+
+@media (width > 900px) {
+  /* 44pxの操作領域内で文字を2px下げ、48pxのCODE見出しの中心に合わせる。 */
+  :is(.step-top, .result-state) > .trace-quick-nav > *,
+  .trace-notebook > .trace-quick-nav:has(+ .trace-root-list) > *,
+  .step-top.trace-step-heading > span:last-child {
+    padding-block-start:4px;
+  }
+  .flow-content:has(> .step-top.trace-step-heading, > .result-state > .trace-quick-nav:first-child) {
+    padding-block-start:0;
+  }
+  .flow-content:has(> .step-top.trace-step-heading) {
+    /* バー直下へ10px移し、共有行と下部の操作位置を保つ。 */
+    padding-block-end:31px;
+  }
+  .step-top.trace-step-heading { margin-block-end:0; }
+  .step-top.trace-step-heading + .step-track {
+    height:2px;
+    margin-block-end:12px;
+  }
+
+  /* 見出し18pxと間隔18px分を下端へ移し、2カラムの共有行の高さを保つ。 */
+  .result-state:has(> .trace-quick-nav:first-child) {
+    min-height:336px;
+    padding-block:0 100px;
+    gap:0;
+    justify-content:flex-start;
+  }
+  .result-state:has(> .trace-quick-nav:first-child) > :not(nav) + :not(nav) { margin-block-start:18px; }
+  .result-state:has(> .trace-quick-nav:first-child) > .result-value { margin-block-start:4px; }
+
+  /* 先頭の6pxと合わせ、左右の内側余白と同じ20pxを確保する。 */
+  .flow-content > .idle-state { margin-block-start:14px; }
+}

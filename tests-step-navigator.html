@@ -31,7 +31,13 @@
     for(const [name, key] of [['executeCode','run'], ['visualizeCode','engine'], ['saveHistory','history']]) {
       const original = ui[name]; ui[name] = (...args) => { calls[key]++; return original(...args); };
     }
-    doc.querySelector('.result-flow-button').click();
+    const openFirstStep = () => {
+      doc.querySelector('.result-flow-button').click();
+      const traceNext = doc.querySelector('.trace-next');
+      traceNext?.click();
+      return !!traceNext;
+    };
+    const openedViaTrace = openFirstStep();
     const jump = n => {slider.value = String(n); slider.dispatchEvent(new ui.Event('input', {bubbles:true}));};
     const observe = n => {
       const step = r.steps[n - 1], cards = [...doc.querySelectorAll('#flow-content .lite-array-card')];
@@ -51,25 +57,28 @@
     }
     jump(13);doc.getElementById('step-next').click();record('次へ→スライダー同期',observe(14));
     doc.getElementById('step-prev').click();record('前へ→スライダー同期',observe(13));
-    jump(1);doc.getElementById('step-prev').click();record('先頭の前へは既存どおりRESULT',!!doc.querySelector('.result-state') && doc.getElementById('step-controls').hidden);
-    doc.querySelector('.result-flow-button').click();record('RESULT→FLOWで1へ同期',observe(1));
+    jump(1);doc.getElementById('step-prev').click();
+    const back = doc.querySelector(openedViaTrace ? '.trace-notebook' : '.result-state');
+    record('先頭の前へは開始経路の前画面に戻る',!!back && doc.getElementById('step-controls').hidden);
+    if(openedViaTrace) doc.querySelector('.trace-back').click();
+    openFirstStep();record('RESULT→FLOWで1へ同期',observe(1));
     jump(97);doc.getElementById('step-next').click();record('最終の次へは既存どおりRESULT',!!doc.querySelector('.result-state') && doc.getElementById('step-controls').hidden);
     record('操作によるRUN・解析・履歴追加なし',same(calls,{run:0,engine:0,history:0})&&history===ui.eval('JSON.stringify(historyEntries)'));
     record('解析snapshot・RESULT・VARIABLES不変',JSON.stringify(r)===frozen&&doc.querySelector('.final-summary').textContent===summary);
     const rect = node => node.getBoundingClientRect();
     for(const width of [320,390,768,1024,1440]) {
       frame.style.width = width + 'px';await new Promise(r=>setTimeout(r,50));
-      doc.querySelector('.result-flow-button').click();jump(13);
+      openFirstStep();jump(13);
       const a=rect(slider),b=rect(doc.getElementById('step-count')),p=rect(doc.getElementById('step-prev')),next=rect(doc.getElementById('step-next'));
       record(width+'px：スライダー上・番号下・左右ボタン・横溢れなし',a.bottom<=b.top&&p.right<=a.left&&a.right<=next.left&&a.width>=60&&doc.documentElement.scrollWidth<=width);
       jump(97);doc.getElementById('step-next').click();
     }
     // Restore wrappers before running new inputs; only navigation is forbidden from invoking them.
     const one = await run('#include <stdio.h>\nint main(void){\nreturn 0;\n}');
-    doc.querySelector('.result-flow-button').click();jump(1);
+    openFirstStep();jump(1);
     record('1 STEP：範囲1..1・inputで不変',one.steps.length===1&&slider.min==='1'&&slider.max==='1'&&slider.value==='1'&&doc.getElementById('step-count').textContent==='1 / 1');
     const few = await run('#include <stdio.h>\nint main(void){\nint x = 1;\nprintf("%d", x);\nreturn 0;\n}');
-    doc.querySelector('.result-flow-button').click();jump(few.steps.length);
+    openFirstStep();jump(few.steps.length);
     record('少数STEP：再RUN後に範囲更新・最終OUTPUT',few.steps.length===3&&slider.max==='3'&&slider.value==='3'&&doc.getElementById('output-value').textContent==='1');
     editor.setValue('');ui.executeCode('input');
     record('無効化後に古いSTEPへ移動しない',doc.getElementById('step-controls').hidden||slider.disabled);

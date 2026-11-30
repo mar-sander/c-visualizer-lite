@@ -1272,12 +1272,213 @@ function markJumpableLines(){
   }
 }
 
+// FLOW表示と復帰位置は、既存の確定結果と同じ寿命を持つ。
+let flowScreen = null;
+let traceView = null;
+let traceStep = null;
+let tracePrecedesStep = null;
+const traceAvailability = new WeakMap();
+const traceDesktop = matchMedia('(width > 900px)');
+
+function currentTraceNavigation(){
+  const attempt = functionAssistAttempt;
+  if(!hasCurrentResult() || !currentSteps.length || !attempt ||
+    !isFunctionAssistAttemptCurrent(attempt)) return null;
+  let capture = null;
+  try{ capture = LiteTraceProjection.getCurrentTrace(); }catch(_error){ /* FLOW remains available. */ }
+  return {attempt, steps:currentSteps, result:finalState, capture,
+    operation:attempt.operationToken, edit:attempt.editGeneration, input:attempt.inputGeneration};
+}
+
+function sameTraceNavigation(a,b){
+  return !!a && !!b && a.attempt===b.attempt && a.steps===b.steps && a.result===b.result &&
+    a.operation===b.operation && a.edit===b.edit && a.input===b.input &&
+    ((!a.capture && !b.capture) || TraceNotebook.sameCapture(a.capture,b.capture));
+}
+
+function canShowTrace(capture){
+  if(capture?.identity.route!=='normal') return false;
+  const record=capture.record;
+  if(!traceAvailability.has(record)){
+    traceAvailability.set(record,record.events.some(event=>event.kind==='loop-enter' && event.loop.kind==='for'));
+  }
+  return traceAvailability.get(record);
+}
+
+function retireTracePresentation(){
+  const wasTrace = flowScreen==='trace';
+  flowScreen = traceView = traceStep = tracePrecedesStep = null;
+  const nav = flow.querySelector('.trace-quick-nav');
+  const header = nav?.parentElement;
+  if(header?.classList.contains('trace-step-heading')){
+    const marker=nav.querySelector('.trace-quick-current');
+    marker.classList.remove('trace-quick-current');
+    marker.removeAttribute('aria-current');
+    marker.removeAttribute('tabindex');
+    header.prepend(marker);
+    header.classList.remove('trace-step-heading');
+  }
+  nav?.remove();
+  return wasTrace;
+}
+
+function placeResultNavigation(result, nav){
+  if(traceDesktop.matches) result.prepend(nav);
+  else result.append(nav);
+}
+
+function makeTraceNavigation(screen, context, stepMarker){
+  if(!context || typeof TraceTableView==='undefined' || typeof TraceNotebook==='undefined') return null;
+  const index=sameTraceNavigation(traceStep?.context,context) ? traceStep.index : 0;
+  const nav=element('nav','trace-quick-nav');
+  nav.setAttribute('aria-label','表示の切り替え');
+  const marker=node=>{
+    node.classList.add('trace-quick-current');
+    node.setAttribute('aria-current','page');
+    node.tabIndex=-1;
+    return node;
+  };
+  const link=(label, action)=>TraceTableView.button(label,()=>{
+    if(flow.contains(nav) && flowScreen===screen && sameTraceNavigation(context,currentTraceNavigation())) action();
+  },'trace-quick-link');
+
+  nav.append(screen==='result' ? marker(element('span','','RESULT')) : link('RESULT',()=>{
+    showResultPage();
+    TraceTableView.focus(flow.querySelector('.trace-quick-current'));
+  }));
+  if(screen==='trace') nav.append(marker(element('span','','TRACE TABLE')));
+  else if(canShowTrace(context.capture)){
+    const show=link('TRACE TABLE',()=>showTraceTable(context));
+    show.dataset.traceDestination='trace';
+    nav.append(show);
+  }
+  nav.append(stepMarker ? marker(stepMarker) : link(
+    `STEP ${String(index+1).padStart(2,'0')} / ${context.steps.length}`,
+    ()=>openFlowStep(index,screen==='trace',true)));
+  return nav;
+}
+
+function openFlowStep(index,fromTrace=false,quick=false){
+  tracePrecedesStep = fromTrace ? currentTraceNavigation() : null;
+  activeStep=index;
+  renderStep();
+  if(quick) TraceTableView.focus(flow.querySelector('.trace-quick-current'));
+}
+
+function prepareTraceStep(top){
+  flowScreen='step';
+  traceView=null;
+  const context=currentTraceNavigation();
+  traceStep=context ? {context,index:activeStep} : null;
+  const nav=makeTraceNavigation('step',context,top.firstElementChild);
+  if(nav){
+    top.classList.add('trace-step-heading');
+    top.prepend(nav);
+  }
+}
+
+function showTraceTable(context=currentTraceNavigation()){
+  if(!context || typeof TraceTableView==='undefined' || typeof TraceNotebook==='undefined' ||
+    !sameTraceNavigation(context,currentTraceNavigation()) || !canShowTrace(context.capture)) return false;
+  const isCurrent=region=>flowScreen==='trace' && traceView===region && flow.contains(region) &&
+    sameTraceNavigation(context,currentTraceNavigation());
+  const forgetDestination=()=>{
+    traceAvailability.set(context.capture.record,false);
+    flow.querySelector('.trace-quick-nav [data-trace-destination="trace"]')?.remove();
+  };
+  const recover=()=>{
+    if(!isCurrent(region)) return;
+    forgetDestination();
+    showResultPage();
+    TraceTableView.focus(flow.querySelector('.trace-quick-current'));
+  };
+  let region;
+  try{ region=TraceTableView.render(context.capture.record,resultCode,isCurrent,recover); }catch(_error){ /* Keep the current FLOW. */ }
+  if(!region){
+    forgetDestination();
+    return false;
+  }
+  region.prepend(makeTraceNavigation('trace',context));
+  const controls=element('nav','trace-navigation');
+  controls.setAttribute('aria-label','トレース表の前後');
+  controls.append(TraceTableView.button('← RESULTへ',()=>{
+    if(!isCurrent(region)) return;
+    showResultPage();
+    TraceTableView.focus(flow.querySelector('.result-flow-button'));
+  },'result-flow-button trace-back'),TraceTableView.button('STEP 1へ →',()=>{
+    if(!isCurrent(region)) return;
+    openFlowStep(0,true);
+    TraceTableView.focus($('step-next'));
+  },'result-flow-button trace-next'));
+  region.append(controls);
+  cancelResultReveal();
+  activeStep=-1;
+  showExecutionLine(null);
+  $('step-controls').hidden=true;
+  outputCard.hidden=true;
+  flowScreen='trace';
+  traceView=region;
+  flow.replaceChildren(region);
+  TraceTableView.focus(region.querySelector('.trace-quick-current'));
+  return true;
+}
+
+traceDesktop.addEventListener('change',()=>{
+  if(flowScreen!=='result') return;
+  const result=flow.querySelector('.result-state');
+  const nav=result?.querySelector('.trace-quick-nav');
+  if(nav) placeResultNavigation(result,nav);
+});
+
+// undefinedは製品の遅延初期化前、nullは検証で明示的に観測を無効化した状態。
+let normalTraceSession;
+function configureNormalTraceForTest(options){
+  normalTraceSession?.clear();
+  normalTraceSession = options && typeof LiteTraceRecorder !== 'undefined'
+    ? LiteTraceRecorder.createSession(options) : null;
+}
+
+function beginNormalTrace(action,attempt){
+  try{
+    if(normalTraceSession===undefined && typeof LiteTraceRecorder!=='undefined'){
+      normalTraceSession=LiteTraceRecorder.createSession();
+    }
+    return normalTraceSession?.begin(action,attempt);
+  }catch(_error){ return undefined; }
+}
+
+function publishNormalTrace(observation,log){
+  // 観測の発行失敗をC実行のエラーや結果の失効にしない。
+  try{ observation?.publish(log); }catch(_error){ /* trace remains unavailable */ }
+}
+
+function getCurrentNormalTrace(){
+  if(!normalTraceSession || !functionAssistAttempt || functionAssistAttempt.status !== 'NORMAL' ||
+    !isFunctionAssistAttemptCurrent(functionAssistAttempt)) return null;
+  return normalTraceSession.read(functionAssistAttempt);
+}
+
+// 関数TRACEも検証時だけ作り、既存の完了・待ち・停止画面で公開する。
+let functionTraceSession = null;
+function configureFunctionTraceForTest(options){
+  functionTraceSession?.clear();
+  functionTraceSession = options && typeof LiteFunctionTrace !== 'undefined'
+    ? LiteFunctionTrace.createSession(options) : null;
+}
+function getCurrentFunctionTrace(){
+  if(!functionTraceSession || !functionAssistAttempt?.functionPath ||
+    !isFunctionAssistAttemptCurrent(functionAssistAttempt)) return null;
+  return functionTraceSession.read(functionAssistAttempt);
+}
+
 function hasCurrentResult(){
   return !resultInputDirty && finalState !== null && resultCode === editor.getValue() &&
     resultScanfInput === scanfInput.value;
 }
 
-function invalidateResult(message = 'コードが変更されました。RUNで新しい結果を確認してください。'){
+function invalidateResult(message = 'コードが変更されました。RUNで新しい結果を確認してください。', preserveTraceRun = false){
+  retireTracePresentation();
+  normalTraceSession?.clear(preserveTraceRun);
   inputConsumption.reset();
   discardFunctionAssist();
   normalResultDisplay = null;
@@ -1532,6 +1733,7 @@ function renderStep(){
     element('span', '', '次： '),
     element('strong', '', nextStep ? `${nextStep.lineNo}行目` : 'RESULT')
   );
+  prepareTraceStep(top);
   flow.replaceChildren(top, track, code, explanation, ...(decision ? [decision] : []),
     ...(input ? [input] : []), ...(change ? [change] : []),
     ...(omittedVariables ? [omittedVariables] : []),
@@ -1761,6 +1963,8 @@ function showResultPage(allowPrevious = false){
   cancelResultReveal();
   const shouldReveal = resultRevealPending;
   resultRevealPending = false;
+  flowScreen='result';
+  traceView=tracePrecedesStep=null;
   activeStep = -1;
   showExecutionLine(null);
   const display = !functionAssistResult && normalResultDisplay;
@@ -1783,11 +1987,12 @@ function showResultPage(allowPrevious = false){
   viewFlow.type = 'button';
   viewFlow.disabled = !hasCurrentResult();
   viewFlow.addEventListener('click', () => {
-    if(!hasCurrentResult()) return;
-    activeStep = 0;
-    renderStep();
+    if(!hasCurrentResult() || !flow.contains(viewFlow) || flowScreen!=='result') return;
+    if(!showTraceTable()) openFlowStep(0);
   });
   result.append(viewFlow);
+  const navigation=makeTraceNavigation('result',currentTraceNavigation());
+  if(navigation) placeResultNavigation(result,navigation);
   mountNormalResultState(result, display);
   const mountedValue = flow.querySelector('.result-value');
   if(functionAssistAttempt?.approved && functionAssistAttempt.reusable) functionAssistAttempt.viewSurface = result;
@@ -1884,6 +2089,7 @@ let functionAssistAttempt = null;
 let functionAssistResult = null;
 
 const discardFunctionAssist = function(){
+  functionTraceSession?.clear();
   const hadFunctionState = !!functionAssistResult || !!functionAssistAttempt?.functionPath;
   if(functionAssistAttempt) functionAssistAttempt.cancelled = true;
   functionAssistAttempt = null;
@@ -2041,9 +2247,13 @@ let executeConfirmedFunctionAssist = function(attempt, action = 'run'){
   attempt.pendingFrom = attempt.status;
   attempt.status = action === 'input' ? 'INPUT_PENDING' : 'FUNCTION';
   attempt.viewSurface = null;
+  const traceAttempt = typeof functionTraceSession === 'undefined'
+    ? null : functionTraceSession?.begin(action,attempt,operationToken);
   let result;
   try{
-    result = FunctionExecutionCore.execute(attempt.code, {input:inputSnapshot});
+    result = traceAttempt?.observer
+      ? FunctionExecutionCore.execute(attempt.code,{input:inputSnapshot},traceAttempt.observer)
+      : FunctionExecutionCore.execute(attempt.code, {input:inputSnapshot});
   }catch(_error){
     result = {ok:false, output:'', variables:[], steps:[], diagnostics:[{
       lineNo:1, code:'FUNCTION_EXECUTION_UNAVAILABLE',
@@ -2051,6 +2261,7 @@ let executeConfirmedFunctionAssist = function(attempt, action = 'run'){
     }]};
   }
   if(!isFunctionAssistAttemptCurrent(attempt)) return;
+  const traceLog = traceAttempt?.observer ? LiteFunctionTrace.finish(traceAttempt.observer,result) : null;
   clearFunctionAssistDisplay();
   const adapted = adaptFunctionAssistResult(result);
   if(result.status === 'waiting-input'){
@@ -2058,6 +2269,7 @@ let executeConfirmedFunctionAssist = function(attempt, action = 'run'){
       if(!isFunctionAssistAttemptCurrent(attempt) || !hasFunctionInputHosts(attempt) || attempt.operationToken !== operationToken || !attempt.approved ||
         (attempt.surface && (!attempt.surface.isConnected || !flow.contains(attempt.surface)))) return;
       showFunctionInputWaiting(result, attempt);
+      traceAttempt?.publish(traceLog);
     };
     if(action === 'input' && result.steps.some(step => step.scanfInput)){
       showAnalysisPending();attempt.surface = flow.firstElementChild;
@@ -2070,6 +2282,7 @@ let executeConfirmedFunctionAssist = function(attempt, action = 'run'){
     attempt.viewSurface = null;attempt.completedResult = null;
     const warnings = showFailure(adapted);
     saveHistory(attempt.code, 'check', adapted, warnings);
+    traceAttempt?.publish(traceLog);
     return;
   }
   functionAssistResult = result;
@@ -2089,6 +2302,7 @@ let executeConfirmedFunctionAssist = function(attempt, action = 'run'){
     showFinalSummary(finalState);markJumpableLines();resultRevealPending = true;
     showResultPage();
     if(!sameCompletedInput) saveHistory(attempt.code, 'result', adapted);
+    traceAttempt?.publish(traceLog);
   };
   if(action === 'input')playInputInjection(complete);
   else playRunSuccessFeedback(complete);
@@ -2146,6 +2360,7 @@ const showFunctionAssistConfirmation = function(attempt, route){
 };
 
 function executeCode(action){
+  normalTraceSession?.clear(action === 'input');
   if(action === 'run') inputConsumption.reset();
   if(action === 'input' && canContinueFunctionInput(functionAssistAttempt)){
     const attempt = functionAssistAttempt;
@@ -2162,6 +2377,7 @@ function executeCode(action){
     executeConfirmedFunctionAssist(attempt, 'input');
     return;
   }
+  retireTracePresentation();
   discardFunctionAssist();
   const attempt = {
     runId:++functionAssistRunId,
@@ -2181,6 +2397,7 @@ function executeCode(action){
     executeNormalCode(action, attempt);
     return;
   }
+  normalTraceSession?.clear();
   inputConsumption.reset();
   attempt.functionPath = true;attempt.route = route.priority;
   clearFunctionAssistDisplay();
@@ -2271,6 +2488,7 @@ const renderFunctionAssistStep = function(step){
   const nextStep = currentSteps[activeStep + 1];
   const next = element('div', 'next-line');
   next.append(element('span', '', '次： '), element('strong', '', nextStep ? `${nextStep.lineNo}行目` : 'RESULT'));
+  prepareTraceStep(top);
   flow.replaceChildren(top, track, code, detail, scopes, next);
   if(functionAssistAttempt?.approved && functionAssistAttempt.reusable) functionAssistAttempt.viewSurface = top;
   $('step-controls').hidden = false;
@@ -2288,19 +2506,27 @@ const renderFunctionAssistStep = function(step){
 // The legacy reset API is retained; pending product approvals must also expire.
 const resetCodeWithoutFunctionAssist = resetCode;
 resetCode = function(){
+  normalTraceSession?.clear();
   inputConsumption.reset();
-  if(discardFunctionAssist()){
-    ++functionAssistEditGeneration;
+  const hadFunctionState=discardFunctionAssist();
+  if(editor.getValue()) editor.setValue('');
+  if(hadFunctionState || finalState || waitingCode || pendingRunSuccess || pendingInputInjection){
     invalidateResult('コードをリセットしました。');
-    editor.setValue('');
   }
   return resetCodeWithoutFunctionAssist();
 };
 window.addEventListener('pagehide', () => {
+  const refreshResult=flowScreen==='result' || flowScreen==='trace';
+  retireTracePresentation();
+  normalTraceSession?.clear();
   cancelResultReveal();
   if(discardFunctionAssist()){
     clearRunSuccessFeedback();
     clearInputInjection();
+  }
+  if(refreshResult){
+    resultRevealPending=false;
+    showResultPage(true);
   }
 });
 
@@ -2329,7 +2555,8 @@ const executeNormalCode = function(action, attempt){
   const code = editor.getValue();
   $('codeInput').value = code;
   try{
-    visualizeCode();
+    const traceAttempt = beginNormalTrace(action, attempt);
+    const traceLog = traceAttempt?.recorder ? visualizeCode(traceAttempt.recorder) : (visualizeCode(), null);
     const result = window.cVisualizerLiteResult;
     const input = scanfInput.value;
     const display = result && prepareNormalResultDisplay(result, code, input, action, previousDisplay);
@@ -2357,6 +2584,7 @@ const executeNormalCode = function(action, attempt){
         normalResultDisplay = display;
         renderExecutionOutput($('summary-output'), result.output, executionSegments, true);
         showWaiting(result, display, action === 'input');
+        publishNormalTrace(traceAttempt,traceLog);
       };
       if(action === 'input' && consumedInput){
         prepareInputDisplay();
@@ -2371,6 +2599,7 @@ const executeNormalCode = function(action, attempt){
       const failed = result || { warningText:[], output:'' };
       const warnings = showFailure(failed);
       saveHistory(code, 'check', failed, warnings);
+      if(isSameInput()) publishNormalTrace(traceAttempt,traceLog);
       return;
     }
     const showCompleteResult = () => {
@@ -2390,6 +2619,7 @@ const executeNormalCode = function(action, attempt){
       showFinalSummary(finalState, executionSegments);
       markJumpableLines();
       resultRevealPending = true;
+      publishNormalTrace(traceAttempt,traceLog);
       showResultPage();
       saveHistory(code, 'result', result);
     };
@@ -2401,6 +2631,7 @@ const executeNormalCode = function(action, attempt){
       playInputInjection(showCompleteResult);
     }else showCompleteResult();
   }catch(error){
+    normalTraceSession?.clear();
     clearInputInjection();
     showFinalSummary(null);
     currentSteps = [];
@@ -2414,6 +2645,8 @@ const executeNormalCode = function(action, attempt){
 
 editor.on('cursorActivity', updateCursor);
 editor.on('change', () => {
+  retireTracePresentation();
+  normalTraceSession?.clear();
   inputConsumption.reset();
   ++functionAssistEditGeneration;
   const hadFunctionState = discardFunctionAssist();
@@ -2422,6 +2655,9 @@ editor.on('change', () => {
   if($('sample-select').value) $('sample-select').value = '';
 });
 scanfInput.addEventListener('input', () => {
+  const wasTrace=retireTracePresentation();
+  normalTraceSession?.clear(true);
+  functionTraceSession?.clear(true);
   inputConsumption.edit();
   ++functionAssistInputGeneration;
   if(canContinueFunctionInput(functionAssistAttempt)){
@@ -2452,7 +2688,7 @@ scanfInput.addEventListener('input', () => {
     clearJumpableLines();
     showExecutionLine(null);
     // STEP閲覧中なら、前回RUNのRESULTへ戻してから操作を止めます。
-    if(activeStep >= 0) showResultPage(true);
+    if(activeStep >= 0 || wasTrace) showResultPage(true);
     currentSteps = [];
     activeStep = -1;
     const viewFlow = flow.querySelector('.result-flow-button');
@@ -2462,7 +2698,7 @@ scanfInput.addEventListener('input', () => {
     $('feedback').textContent = message;
   }else if(hadFunctionState || resultCode !== null || errorLines.size || waitingCode !== null || pendingRunSuccess || pendingInputInjection){
     // まだ表示されていないSweepの結果やERRORには、従来の無効化を適用します。
-    invalidateResult(message);
+    invalidateResult(message, true);
     $('feedback').textContent = message;
   }
 });
@@ -2470,8 +2706,7 @@ editor.on('gutterClick', (_editor, line, gutter) => {
   if(gutter !== 'CodeMirror-linenumbers' || !hasCurrentResult()) return;
   const index = currentSteps.findIndex(step => step.lineNo === line + 1);
   if(index < 0) return;
-  activeStep = index;
-  renderStep();
+  openFlowStep(index);
 });
 $('sample-select').addEventListener('change', event => {
   if(discardFunctionAssist()) invalidateResult();
@@ -2537,8 +2772,9 @@ $('step-slider').addEventListener('input', event => {
 });
 $('step-prev').addEventListener('click', () => {
   if(!hasCurrentResult() || activeStep < 0) return;
-  if(activeStep === 0) showResultPage();
-  else { activeStep--; renderStep(); }
+  if(activeStep === 0){
+    if(!tracePrecedesStep || !showTraceTable(tracePrecedesStep)) showResultPage();
+  }else { activeStep--; renderStep(); }
 });
 updateCursor();
 setOutput('');

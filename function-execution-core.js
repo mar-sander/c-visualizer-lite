@@ -13,8 +13,11 @@ const FunctionExecutionCore = (() => {
     }
   }
 
-  function execute(source, options = {}){return SafeMathBuiltins.withBudget(()=>executeUnchecked(source,options));}
-  function executeUnchecked(source, options = {}){
+  function execute(source, options = {}, trace = null){
+    return SafeMathBuiltins.withBudget(()=>executeUnchecked(source,options,trace));
+  }
+  function executeUnchecked(source, options = {}, trace = null){
+    if(trace && typeof LiteFunctionTrace === 'undefined') trace=null;
     const main = {functionName:'main', scopeId:'main', callId:0, callLineNo:null, state:createMainExecutionState()};
     let active = main, output = '', callCount = 0, statementsExecuted = 0;
     let snapshotCells = 0, outputSnapshotCharacters = 0, catalog = null, lineStarts = [0];
@@ -23,30 +26,77 @@ const FunctionExecutionCore = (() => {
     const fault = (code, message, statement, phase = 'runtime', safety = false) => {
       throw new CoreFault(code, message, statement, phase, safety);
     };
-    const frameSnapshot = frame => ({functionName:frame.functionName, scopeId:frame.scopeId, callId:frame.callId,
-      variables:frame.state.variableOrder.map(name => ({name, key:frame.scopeId+':'+name,
-        type:executionScalarType(frame.state,name), initialized:frame.state.variables[name] !== UNINITIALIZED,
-        value:frame.state.variables[name] === UNINITIALIZED ? null : frame.state.variables[name],
-        display:frame.state.variables[name] === UNINITIALIZED ? '未初期化' : displayScalarValue(frame.state.variables[name],executionScalarType(frame.state,name))}))});
-    function recordCapacity(statement){
-      const frames = active === main ? [main] : [main, active];
-      const cells = frames.reduce((n,frame) => n+frame.state.variableOrder.length,0);
+    function snapshotVariable(frame, name, value, type){
+      const initialized = value !== UNINITIALIZED;
+      return {name, key:frame.scopeId+':'+name, type, initialized,
+        value:initialized ? value : null,
+        display:initialized ? displayScalarValue(value,type) : '未初期化'};
+    }
+    function frameSnapshot(frame, write){
+      const state = frame.state;
+      const variables = state.variableOrder.map(name => write?.name === name
+        ? snapshotVariable(frame,name,write.value,write.type)
+        : snapshotVariable(frame,name,state.variables[name],executionScalarType(state,name)));
+      if(write?.declare) variables.push(snapshotVariable(frame,write.name,write.value,write.type));
+      return {functionName:frame.functionName, scopeId:frame.scopeId, callId:frame.callId, variables};
+    }
+    function recordCapacity(statement, frame, addedCells, outputLength){
+      const cells = main.state.variableOrder.length +
+        (frame === main ? 0 : frame.state.variableOrder.length) + addedCells;
       if(steps.length >= limits.steps-1 || snapshotCells+cells > limits.snapshotCells ||
-        outputSnapshotCharacters+output.length > limits.outputSnapshotCharacters){
+        outputSnapshotCharacters+outputLength > limits.outputSnapshotCharacters){
         fault('RECORD_LIMIT','開発用STEP/snapshotの安全予算に達しました。',statement,'runtime',true);
       }
+      return cells;
     }
-    function emit(functionEvent, statement, extra = {}, terminal = false){
-      if(!terminal) recordCapacity(statement);
-      const frames = active === main ? [main] : [main, active];
-      const cells = frames.reduce((n,frame) => n+frame.state.variableOrder.length,0);
+    function record(functionEvent, statement, extra, frame, scopesAtStep, outputAtStep){
       const range = extra.range || statement?.range;
-      snapshotCells += cells; outputSnapshotCharacters += output.length;
-      steps.push({step:steps.length+1, functionEvent, lineNo:statement?.lineNo || 1,
-        functionName:active.functionName, callId:active.callId,
-        scopeId:active.scopeId, activeScopeId:active.scopeId, callLineNo:active.callLineNo,
-        scopesAtStep:frames.map(frameSnapshot), outputAtStep:output, ...extra,
-        range:range ? {start:{...range.start},end:{...range.end}} : null});
+      return {step:steps.length+1, functionEvent, lineNo:statement?.lineNo || 1,
+        functionName:frame.functionName, callId:frame.callId,
+        scopeId:frame.scopeId, activeScopeId:frame.scopeId, callLineNo:frame.callLineNo,
+        scopesAtStep, outputAtStep, ...extra,
+        range:range ? {start:{...range.start},end:{...range.end}} : null};
+    }
+    function emit(functionEvent, statement, extra = {}, {frame = active, write, stdout = '', nextInputIndex} = {}, traceDetails){
+      // 次の状態で必要な予算を確認し、表示用スナップショットも先に組み立てる。
+      // ここで失敗した場合、変数・scope・入出力・記録のいずれにも反映しない。
+      const outputLength = output.length + stdout.length;
+      const cells = recordCapacity(statement,frame,write?.declare ? 1 : 0,outputLength);
+      const scopes = frame === main ? [frameSnapshot(main,write)] :
+        [frameSnapshot(main),frameSnapshot(frame,write)];
+      const nextOutput = output + stdout;
+      const step = record(functionEvent,statement,extra,frame,scopes,nextOutput);
+
+      // 確定区間は内部の表とカウンタだけを更新する。式評価・変換・表示生成は完了済み。
+      if(write?.declare) declareExecutionScalar(frame.state,write.name,write.value,write.type);
+      else if(write) setExecutionScalarValue(frame.state,write.name,write.value);
+      active = frame;
+      output = nextOutput;
+      if(nextInputIndex !== undefined){
+        inputIndex = nextInputIndex;
+        successfulScanfCount++;
+      }
+      steps.push(step);
+      snapshotCells += cells;
+      outputSnapshotCharacters += outputLength;
+      // 観測は成功STEPと全副作用を確定した後。打切り後はフックを呼ばない。
+      if(trace && !LiteFunctionTrace.observe(trace,step,{write,lineIndex:inputIndex-1,inputOrdinal:successfulScanfCount,...traceDetails})){
+        trace=null;
+      }
+    }
+    function copyVariables(variables){
+      return variables.map(variable => ({...variable}));
+    }
+    function emitTerminal(functionEvent, statement, extra){
+      // 終端用の予約枠には最後の確定状態を載せる。表示生成を再実行せず、
+      // 各STEPのスナップショットに対する外部変更の独立性は維持する。
+      const previous = steps.at(-1);
+      const scopes = previous ? previous.scopesAtStep.map(scope => ({
+        ...scope, variables:copyVariables(scope.variables)
+      })) : [frameSnapshot(main)];
+      steps.push(record(functionEvent,statement,extra,active,scopes,output));
+      snapshotCells += scopes.reduce((count,scope) => count+scope.variables.length,0);
+      outputSnapshotCharacters += output.length;
     }
     function checkedName(name, statement){
       if(name.length > limits.identifierCharacters) fault('IDENTIFIER_LIMIT','識別子が開発用の長さ上限を超えています。',statement,'validation',true);
@@ -72,11 +122,11 @@ const FunctionExecutionCore = (() => {
       if(intOnly && result.type !== 'int') fault('INT_REQUIRED','この関数処理にはint型の式が必要です。',statement);
       return result;
     }
-    function saveValue(frame, name, value, statement){
-      const converted = convertScalarValue(value,executionScalarType(frame.state,name));
+    function prepareWrite(frame, name, value, statement){
+      const type = executionScalarType(frame.state,name);
+      const converted = convertScalarValue(value,type);
       if(!converted.ok) fault('VALUE_RANGE',converted.error,statement);
-      setExecutionScalarValue(frame.state,name,converted.value);
-      return converted.value;
+      return {name,type,value:converted.value};
     }
     function declare(frame, statement){
       const state = frame.state;
@@ -99,36 +149,48 @@ const FunctionExecutionCore = (() => {
         staging.variables[item.name] = value; staging.variableTypes[item.name] = statement.type;
         pending.push({name:item.name,value,castConversions,mathCalls});
       }
-      for(const item of pending){declareExecutionScalar(state,item.name,item.value,statement.type);emit('declare',statement,{target:item.name,...expressionMetadata(item)});}
+      for(const item of pending){
+        emit('declare',statement,{target:item.name,...expressionMetadata(item)},{
+          write:{name:item.name,type:statement.type,value:item.value,declare:true}
+        });
+      }
     }
     function assign(frame, statement){
       if(!hasOwnSymbol(frame.state.variables,statement.name)) fault('UNDECLARED_TARGET','代入先がこのスコープで宣言されていません。',statement);
       const result = expressionValue(statement.expr,frame,statement,false);
-      saveValue(frame,statement.name,result.value,statement);emit('assign',statement,{target:statement.name,...expressionMetadata(result)});
+      const write = prepareWrite(frame,statement.name,result.value,statement);
+      emit('assign',statement,{target:statement.name,...expressionMetadata(result)},{write});
     }
     function print(statement){
       const args = evaluatePrintfArguments(statement.parsedFormat,statement.args,main.state);
       if(!args.ok) fault('PRINTF_VALUE',args.error,statement);
       const formatted = formatPrintfString(statement.parsedFormat,args.values);
       if(output.length+formatted.text.length > limits.outputCharacters) fault('OUTPUT_LIMIT','共通出力が開発用の文字数上限を超えます。',statement,'runtime',true);
-      output += formatted.text;const castConversions=args.results.flatMap(r=>r.castConversions||[]),mathCalls=args.results.flatMap(r=>r.mathCalls||[]);emit('printf',statement,{...expressionMetadata({castConversions,mathCalls}),printfOutput:{text:formatted.text}});
+      const castConversions = args.results.flatMap(r=>r.castConversions||[]);
+      const mathCalls = args.results.flatMap(r=>r.mathCalls||[]);
+      emit('printf',statement,{...expressionMetadata({castConversions,mathCalls}),printfOutput:{text:formatted.text}},
+        {stdout:formatted.text});
     }
     function readInput(statement){
       const name=statement.name;
       if(!hasOwnSymbol(main.state.variables,name)) fault('SCANF_TARGET','scanfの変数が宣言されていません。',statement);
       if(executionScalarType(main.state,name)!=='int') fault('SCANF_TYPE','%d で入力できるのはint型の変数だけです。',statement);
-      while(inputIndex<inputLines.length && inputLines[inputIndex].trim()==='')inputIndex++;
-      if(inputIndex>=inputLines.length){
-        inputRequest={kind:'scanf',lineNo:statement.lineNo,specifier:'%d',target:name,expectedType:'int',ordinal:successfulScanfCount+1};
-        emit('input-wait',statement,{inputRequest:{...inputRequest}});
+      let next = inputIndex;
+      while(next<inputLines.length && inputLines[next].trim()==='')next++;
+      if(next>=inputLines.length){
+        const request={kind:'scanf',lineNo:statement.lineNo,specifier:'%d',target:name,expectedType:'int',ordinal:successfulScanfCount+1};
+        emit('input-wait',statement,{inputRequest:{...request}});
+        inputRequest = request;
         return false;
       }
-      const rawInput=inputLines[inputIndex],inputText=rawInput.trim();
+      const rawInput=inputLines[next],inputText=rawInput.trim();
       if(!/^[-+]?\d+$/.test(inputText))fault('SCANF_INTEGER','scanfで整数として読み取れない入力値です。1行に1つ、整数を入力してください。',statement);
       const converted=convertScalarValue(Number(inputText),'int');
       if(!converted.ok)fault('SCANF_VALUE',converted.error,statement);
-      setExecutionScalarValue(main.state,name,converted.value);inputIndex++;successfulScanfCount++;
-      emit('scanf',statement,{target:name,scanfInput:{specifier:'%d',target:name,targetType:'int',rawInput,inputDisplay:inputText,storedDisplay:displayScalarValue(converted.value,'int')}});
+      emit('scanf',statement,{target:name,scanfInput:{
+        specifier:'%d',target:name,targetType:'int',rawInput,inputDisplay:inputText,
+        storedDisplay:displayScalarValue(converted.value,'int')
+      }},{write:{name,type:'int',value:converted.value},nextInputIndex:next+1});
       return true;
     }
     // Split statements only inside the catalog's contentRange. This does not
@@ -282,17 +344,20 @@ const FunctionExecutionCore = (() => {
       });
       if(callCount>=limits.calls) fault('CALL_LIMIT','関数呼出数が開発用上限に達しました。',statement,'runtime',true);
       const callId=++callCount;
-      emit('call',statement,{callId,calleeName:fn.name,argumentBindings:bindings.map(b=>({...b}))});
-      active={functionName:fn.name,scopeId:fn.name+'#'+callId,callId,callLineNo:statement.lineNo,state:createMainExecutionState()};
-      parameters.forEach((param,i)=>declareExecutionScalar(active.state,param.name,bindings[i].value,param.type));
-      emit('arguments',statement,{lineNo:fn.definitions[0].headerRange.start.line,range:fn.definitions[0].headerRange,argumentBindings:bindings.map(b=>({...b}))});
+      emit('call',statement,{callId,calleeName:fn.name,argumentBindings:bindings.map(b=>({...b}))},
+        undefined,trace?{target,returnType:signature.returnType}:undefined);
+      const callee = {functionName:fn.name,scopeId:fn.name+'#'+callId,callId,callLineNo:statement.lineNo,state:createMainExecutionState()};
+      parameters.forEach((param,i)=>declareExecutionScalar(callee.state,param.name,bindings[i].value,param.type));
+      emit('arguments',statement,{lineNo:fn.definitions[0].headerRange.start.line,range:fn.definitions[0].headerRange,
+        argumentBindings:bindings.map(b=>({...b}))},{frame:callee});
       let control={kind:'normal'};
       for(let node of bodies.get(fn.name)){
         tick(node);
         if(node.kind==='branch'){
           if(!containsMathFunctionCandidate(node.condition))for(const operand of node.operands)expressionValue(operand,active,node,false);
           const evaluated=expressionValue(node.condition,active,node,false),conditionMet=evaluated.value!==0;
-          emit('branch-decision',node,{branchDecision:{condition:node.condition,conditionMet,selectedBranch:conditionMet?'if':'else',comparison:evaluated.comparison ? {...evaluated.comparison} : null},...expressionMetadata(evaluated)});
+          emit('branch-decision',node,{branchDecision:{condition:node.condition,conditionMet,selectedBranch:conditionMet?'if':'else',comparison:evaluated.comparison ? {...evaluated.comparison} : null},...expressionMetadata(evaluated)},
+            undefined,trace?{conditionType:evaluated.type,conditionValue:evaluated.value}:undefined);
           node=conditionMet?node.ifReturn:node.elseReturn;tick(node);
         }
         if(node.kind==='declare')declare(active,node);
@@ -300,12 +365,22 @@ const FunctionExecutionCore = (() => {
         else if(node.kind==='return'){
           const result=expressionValue(node.expr,active,node,false),converted=convertScalarValue(result.value,signature.returnType);
           if(!converted.ok)fault('RETURN_VALUE',converted.error,node);
-          control={kind:'return',value:converted.value,type:signature.returnType};emit('return',node,{returnValue:control.value,returnType:control.type,returnDisplay:displayScalarValue(control.value,control.type),returnExpression:{expression:node.expr,type:result.type,value:result.value,display:displayScalarValue(result.value,result.type)},...expressionMetadata(result)});break;
+          emit('return',node,{returnValue:converted.value,returnType:signature.returnType,
+            returnDisplay:displayScalarValue(converted.value,signature.returnType),
+            returnExpression:{expression:node.expr,type:result.type,value:result.value,display:displayScalarValue(result.value,result.type)},
+            ...expressionMetadata(result)});
+          control={kind:'return',value:converted.value,type:signature.returnType};
+          break;
         }
       }
       if(control.kind!=='return')fault('MISSING_RETURN','戻り値が確定しませんでした。',statement);
-      active=main;recordCapacity(statement);const storedValue=saveValue(main,target,control.value,statement),targetType=executionScalarType(main.state,target);
-      emit('return-assign',statement,{callId,calleeName:fn.name,target,returnValue:control.value,returnType:control.type,returnDisplay:displayScalarValue(control.value,control.type),targetType,storedValue,storedDisplay:displayScalarValue(storedValue,targetType)});
+      // 既存の診断優先順を維持し、呼出元の予算を格納先変換より先に確認する。
+      recordCapacity(statement,main,0,output.length);
+      const write = prepareWrite(main,target,control.value,statement);
+      emit('return-assign',statement,{callId,calleeName:fn.name,target,
+        returnValue:control.value,returnType:control.type,returnDisplay:displayScalarValue(control.value,control.type),
+        targetType:write.type,storedValue:write.value,storedDisplay:displayScalarValue(write.value,write.type)
+      },{frame:main,write});
     }
     let status='completed';
     try{
@@ -346,11 +421,11 @@ const FunctionExecutionCore = (() => {
       const s=error.statement;
       const callSite=active.callLineNo||s?.callLineNo||(s?.kind==='call'?s.lineNo:null)||catalog?.calls.find(c=>c.callee===s?.functionName)?.line||null;
       diagnostics.push({code:error.code||'CORE_INTERNAL_ERROR',message:String(error.message),phase:error.phase||'runtime',lineNo:s?.lineNo||1,range:s?.range||null,callLineNo:callSite,functionName:s?.functionName||active.functionName});
-      emit(status==='safety-stop'?'safety-stop':'error',s,{callLineNo:callSite,diagnosticCode:diagnostics[0].code},true);
+      emitTerminal(status==='safety-stop'?'safety-stop':'error',s,{callLineNo:callSite,diagnosticCode:diagnostics[0].code});
     }
     return {schemaVersion:1,developmentOnly:true,ok:status==='completed',status,output,
       ...(status==='waiting-input'?{inputRequired:true,inputRequest:{...inputRequest}}:{}),
-      variables:frameSnapshot(main).variables,steps,diagnostics,
+      variables:copyVariables(steps.at(-1)?.scopesAtStep[0].variables || []),steps,diagnostics,
       metrics:{calls:callCount,statementsExecuted,steps:steps.length,snapshotCells,outputSnapshotCharacters},limits:{...limits}};
   }
   return Object.freeze({execute,limits});
