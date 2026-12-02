@@ -1502,11 +1502,21 @@ function invalidateResult(message = 'コードが変更されました。RUNで�
   $('feedback').textContent = '再RUNが必要です。';
 }
 
+function formatPrintfExplanationText(text){
+  const normalized = text.replace(/\r\n?/g, '\n');
+  return normalized.replace(/\n+/g, (lineBreaks, offset) =>
+    offset > 0 && offset + lineBreaks.length === normalized.length
+      ? ''
+      : '↵'.repeat(lineBreaks.length));
+}
+
 // Uses only the recorded printf text. Rendering never evaluates a C expression.
 function appendRecordedPrintfOutput(container, step, includeOutput = false){
   const text = step.printfOutput?.text;
   if(typeof text !== 'string') return;
-  if(includeOutput) container.append(element('p', '', `このprintfで「${text}」を表示しました。`));
+  if(includeOutput){
+    container.append(element('p', '', `このprintfで「${formatPrintfExplanationText(text)}」を表示しました。`));
+  }
   const runs = [...text.matchAll(/ +/g)].map(match => match[0].length);
   const spaces = runs.reduce((sum, length) => sum + length, 0);
   const newlines = (text.match(/\r\n|\r|\n/g) || []).length;
@@ -1520,7 +1530,15 @@ function appendRecordedPrintfOutput(container, step, includeOutput = false){
   if(notes.length) container.append(element('p', 'printf-whitespace-note', notes.join(' ／ ') + '。'));
 }
 
-function decodeEngineExplanation(html){
+function decodeStepExplanation(step){
+  let html = step.text;
+  const text = step.printfOutput?.text;
+  if(typeof text === 'string' && /[\r\n]/.test(text)){
+    // STEPの記録から、出力を引用する一文だけを表示用に置き換える。
+    const recorded = `画面に「${escapeHtml(text)}」を表示しました。`;
+    const displayed = `画面に「${escapeHtml(formatPrintfExplanationText(text))}」を表示しました。`;
+    html = html.replace(recorded, () => displayed);
+  }
   const node = document.createElement('div');
   node.innerHTML = html.replace(/<br\s*\/?\s*>/gi, '\n');
   return node.textContent.trim();
@@ -1688,7 +1706,7 @@ function renderStep(){
       ? describeDecisionPurpose(step.branchDecision) + (step.branchDecision.conversionNote ? ` ${step.branchDecision.conversionNote}` : '')
       : step.scanfInput
         ? describeScanfPurpose(step.scanfInput)
-      : decodeEngineExplanation(step.text))
+      : decodeStepExplanation(step))
   );
   if(step.branchDecision?.castConversions?.length || step.branchDecision?.mathCalls?.length)
     explanation.append(element('p', '', describeExpressionDetails(step.branchDecision)));
