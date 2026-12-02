@@ -2749,7 +2749,8 @@ function visualizeCodeUnchecked(trace = null){
       return;
     }
 
-    if(insideIf && !/^(?:int|float|double|char)\s+/.test(trimmed) &&
+    const variableUpdate = parseVariableUpdate(trimmed, true, insideLoop && !insideIf);
+    if(insideIf && !variableUpdate && !/^(?:int|float|double|char)\s+/.test(trimmed) &&
        !/^[A-Za-z_]\w*\s*=/.test(trimmed) && !/^printf\s*\(/.test(trimmed) &&
        !/^return\s+0\s*;$/.test(trimmed)){
       addAnalysis(analysis, lineNo, 'この処理はif側・else側の中では現在未対応のため、実行しません。');
@@ -2758,7 +2759,6 @@ function visualizeCodeUnchecked(trace = null){
       return;
     }
 
-    const variableUpdate = parseVariableUpdate(trimmed, true, insideLoop);
     if(variableUpdate){
       const result = executeVariableUpdate(variableUpdate, lineNo);
       return !result.ok && insideLoop ? 'execution-error' : undefined;
@@ -3180,8 +3180,9 @@ function visualizeCodeUnchecked(trace = null){
     if(/^(?:int|float|double|char)\b/.test(structuralCode)){
       return unsupported('分岐内の変数宣言は未対応', 'if側・else側で新しい変数を宣言する形は未対応です。if文全体は実行しません。');
     }
-    if(parseVariableUpdate(structuralCode, true) !== null || /\+=|-=|\+\+|--/.test(structuralCode)){
-      return unsupported('分岐内の更新文は未対応', 'if側・else側の更新文は未対応です。if文全体は実行しません。');
+    if(parseVariableUpdate(structuralCode, true)) return { ok:true };
+    if(/\+=|-=|\+\+|--/.test(structuralCode)){
+      return unsupported('分岐内の更新文の形式を確認', '分岐内では単独のスカラー更新文と数値リテラルによる加減算代入を使用できます。if文全体は実行しません。');
     }
     const printfMatch = matchSimplePrintfStatement(trimmed);
     if(printfMatch && !parsePrintfFormat(printfMatch[1]).ok){
@@ -4175,10 +4176,11 @@ function visualizeCodeUnchecked(trace = null){
           'while文内のif側・else側で変数を宣言する形は現在未対応です。while文全体を実行しません。'
         );
       }
-      if(parseVariableUpdate(structuralBodyCode, true) !== null || /\+=|-=|\+\+|--/.test(structuralBodyCode)){
+      if(parseVariableUpdate(structuralBodyCode, true)) return { ok:true };
+      if(/\+=|-=|\+\+|--/.test(structuralBodyCode)){
         return invalid(
-          'if分岐内の更新文は未対応',
-          'while文内のif側・else側では、++ / -- / += / -= を現在実行できません。while文全体を実行しません。'
+          'if分岐内の更新文の形式を確認',
+          '分岐内では単独のスカラー更新文と数値リテラルによる加減算代入を使用できます。while文全体を実行しません。'
         );
       }
 
@@ -4672,10 +4674,11 @@ function visualizeCodeUnchecked(trace = null){
           'for文内のif側・else側で変数を宣言する形は現在未対応です。for文全体を実行しません。'
         );
       }
-      if(parseVariableUpdate(structuralBodyCode, true) !== null || /\+=|-=|\+\+|--/.test(structuralBodyCode)){
+      if(parseVariableUpdate(structuralBodyCode, true)) return { ok:true };
+      if(/\+=|-=|\+\+|--/.test(structuralBodyCode)){
         return invalid(
-          'if分岐内の更新文は未対応',
-          'for文内のif側・else側では、++ / -- / += / -= を現在実行できません。for文全体を実行しません。'
+          'if分岐内の更新文の形式を確認',
+          '分岐内では単独のスカラー更新文と数値リテラルによる加減算代入を使用できます。for文全体を実行しません。'
         );
       }
 
