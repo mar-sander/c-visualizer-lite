@@ -32,6 +32,7 @@ function createEngine(root,{limits,coreLimits}={}) {
   const observeNormal=new vm.Script('({log:visualizeCode(traceObserver), result:window.cVisualizerLiteResult})');
   const executeCore=new vm.Script('FunctionExecutionCore.execute(traceSource,{input:traceInput})');
   const classify=new vm.Script('FunctionAssistRouting.classify(traceSource)');
+  const tokenize=new vm.Script('tokenizeExpression(traceExpression)');
   return {
     run(test, observer = null) {
       const {code,input='',route='normal'}=test;
@@ -43,6 +44,10 @@ function createEngine(root,{limits,coreLimits}={}) {
       if(route==='function') return {result:executeCore.runInContext(context,{timeout:5000})};
       try{return observeNormal.runInContext(context,{timeout:5000});}
       finally{context.traceObserver=null;}
+    },
+    tokenize(expression) {
+      context.traceExpression=expression;
+      return tokenize.runInContext(context,{timeout:5000});
     },
     classify(code) {
       context.traceSource=code;

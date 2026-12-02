@@ -5,6 +5,12 @@ const TraceNotebook = (() => {
   const api = typeof module === 'object' && module.exports
     ? require('./trace-projection.js') : typeof LiteTraceProjection === 'undefined' ? null : LiteTraceProjection;
   const PAGE = 18;
+  const defaultTokenizer = typeof tokenizeExpression === 'function' ? tokenizeExpression : null;
+  const scalarTypes = new Set(['int','float','double','char']);
+  const stopLabels = Object.freeze({
+    'recording-budget':'実行予算の上限', 'runtime-error':'実行時エラー', 'array-error':'配列のエラー',
+    'safety-limit':'安全上限', aborted:'実行の中断'
+  });
   const MAX_SCALARS = 6;
   const MAX_ARRAYS = 2;
   const KEYS = ['schema','route','runId','revision','codeGeneration','inputGeneration'];
@@ -36,6 +42,53 @@ const TraceNotebook = (() => {
     return complete ? [c.left.display, c.operator, c.right.display].join(' ') : decision.expression;
   }
 
+  function isVisibleVisit(visit, hasCondition){
+    return visit.kind === 'for' || visit.kind === 'while' && visit.parent === null && hasCondition;
+  }
+
+  function canShow(record){
+    if(!api?.describeTrace(record).tables.includes('loops')) return false;
+    const waiting = new Map();
+    for(const event of record.events){
+      if(event.kind === 'loop-enter'){
+        if(isVisibleVisit(event.loop,false) && event.loop.parent === null) return true;
+        waiting.set(event.loop.id,event.loop);
+      }
+      if(event.kind === 'loop-condition'){
+        const visit=waiting.get(event.path.at(-1).id);
+        if(visit && isVisibleVisit(visit,true)) return true;
+      }
+    }
+    return false;
+  }
+
+  function findWhileReferences(visit, declarations, tokenize){
+    const expressions = new Map();
+    for(const {event} of visit.conditions){
+      const {expression,comparison}=event.decision;
+      const operands = typeof comparison?.left?.source === 'string' && typeof comparison?.right?.source === 'string'
+        ? [comparison.left.source,comparison.right.source] : [expression];
+      for(const operand of operands){
+        if(!expressions.has(operand)) expressions.set(operand,event.seq);
+      }
+    }
+    const references = new Set();
+    for(const [expression,seq] of expressions){
+      const parsed = tokenize?.(expression);
+      if(!parsed?.ok) return null;
+      const {tokens}=parsed;
+      for(const [index,token] of tokens.entries()){
+        if(!/^[A-Za-z_]\w*$/.test(token) || tokens[index+1]==='(') continue;
+        if(scalarTypes.has(token) && tokens[index-1]==='(' && tokens[index+1]===')') continue;
+        const id='main:'+token;
+        const column=declarations.get(id);
+        if(!column || column.declarationSeq>=seq || !scalar(column)) return null;
+        references.add(id);
+      }
+    }
+    return references;
+  }
+
   function accessKey(event, access){
     return event.accessOrder === 'evaluation' && typeof access.expression === 'string' && access.expression.trim()
       ? access.name+'['+access.expression.trim()+']' : access.name+'['+access.index+']';
@@ -53,7 +106,8 @@ const TraceNotebook = (() => {
       if(!group.accesses.has(key)) group.accesses.set(key, []);
       group.accesses.get(key).push({
         id:access.name+'['+access.index+']', mode:access.mode, value:access.value,
-        order:event.accessOrder, seq:event.seq, phase:event.kind === 'loop-condition' ? '条件' : '本体'
+        order:event.accessOrder, seq:event.seq, phase:event.kind === 'loop-condition' ? '条件'
+          : visit.kind === 'while' && event.kind === 'branch-condition' ? '本体内の条件' : '本体'
       });
     }
   }
@@ -72,16 +126,16 @@ const TraceNotebook = (() => {
     return confirmed.length === 1 ? confirmed[0] : null;
   }
 
-  function create(record, source = ''){
+  function create(record, source = '', tokenize = defaultTokenizer){
     if(!api) return null;
     const info = api.describeTrace(record);
     if(!info.tables.includes('loops')) return null;
 
-    const names = new Map();
+    const declarations = new Map();
     let offset = 0;
     do {
       const page = api.listColumns(record, {offset, limit:256});
-      for(const column of page.columns) names.set(column.id, column.name);
+      for(const column of page.columns) declarations.set(column.id,column);
       offset = page.nextOffset;
     } while(offset !== null);
 
@@ -103,9 +157,10 @@ const TraceNotebook = (() => {
       if(!own) continue;
       const visit = all.get(own.id);
       if(event.kind === 'loop-exit') visit.exit = event.reason;
+      if(visit.kind === 'while' && event.kind === 'program-end') visit.returnSeq = event.seq;
       if(event.kind === 'loop-condition'){
         visit.conditions.push({event, ordinal});
-        if(visit.kind === 'for') addAccesses(visit, rowGroup(visit,event.iteration), event);
+        addAccesses(visit,rowGroup(visit,event.iteration),event);
       }
       if(event.kind === 'for-init' || event.kind === 'for-update'){
         const set = event.kind === 'for-init' ? visit.init : visit.update;
@@ -116,34 +171,46 @@ const TraceNotebook = (() => {
       for(const write of (event.writes || []).filter(scalar)){
         for(const part of event.path){
           const parent = all.get(part.id);
-          if(parent.kind === 'for' && part.iteration !== null){
-            parent.writes.add(write.id);
-            rowGroup(parent,part.iteration).writes.add(write.id);
+          if(part.iteration === null) continue;
+          parent.writes.add(write.id);
+          const group=rowGroup(parent,part.iteration);
+          group.writes.add(write.id);
+          if(parent.kind === 'while' && !same(write.before,write.after)){
+            (group.changedWrites ??= new Set()).add(write.id);
           }
         }
       }
-      if(event.kind !== 'loop-condition' && visit.kind === 'for' && own.iteration !== null){
+      if(event.kind !== 'loop-condition' && own.iteration !== null){
         addAccesses(visit,rowGroup(visit,own.iteration),event);
       }
     }
 
     const roots = [];
-    const visits = [...all.values()].filter(visit => visit.kind === 'for');
-    visits.forEach((visit,index) => {
-      visit.number = index+1;
-      visit.control = findControl(visit);
-      const candidates = unique([...visit.writes, ...visit.init, ...visit.update])
-        .filter(id => id !== visit.control && names.has(id));
+    const visits = [...all.values()].filter(visit => isVisibleVisit(visit,visit.conditions.length > 0));
+    let forNumber = 0, whileNumber = 0;
+    for(const visit of visits){
+      const isWhile=visit.kind==='while';
+      visit.number = isWhile ? ++whileNumber : ++forNumber;
+      visit.control = isWhile ? null : findControl(visit);
+      const references = isWhile ? findWhileReferences(visit,declarations,tokenize) : null;
+      if(isWhile){
+        visit.references = references ?? new Set();
+        visit.referencesIncomplete = references === null;
+      }
+      const candidates = unique(isWhile ? [...visit.references,...visit.writes] : [...visit.writes,...visit.init,...visit.update])
+        .filter(id => id !== visit.control && declarations.has(id));
       visit.scalars = candidates.slice(0, MAX_SCALARS-(visit.control?1:0));
       visit.arrayColumns = [...visit.arrays].slice(0, MAX_ARRAYS);
       visit.omitted = candidates.length - visit.scalars.length + visit.arrays.size - visit.arrayColumns.length;
       visit.columns = [...(visit.control ? [visit.control] : []), ...visit.scalars];
       const parent = all.get(visit.parent);
-      if(parent?.kind === 'for' && visit.parentIteration !== null &&
+      if(visit.parent === null){
+        roots.push(visit);
+      }else if(parent?.kind === 'for' && visit.parentIteration !== null &&
           parent.conditions.some(({event}) => event.iteration === visit.parentIteration && event.decision.next === 'body')){
         rowGroup(parent,visit.parentIteration).children.push(visit);
-      }else roots.push(visit);
-    });
+      }
+    }
 
     function project(visit, selections){
       const rows = [];
@@ -169,8 +236,14 @@ const TraceNotebook = (() => {
         const {event}=selections[i];
         if(row.condition !== event.decision.result) throw Error('Inconsistent condition result');
         const group=visit.groups.get(row.candidate);
+        const decision=event.decision;
+        const displayed=conditionText(decision);
+        const expression=visit.kind==='while' && displayed===decision.expression && !decision.comparison
+          ? displayed+' → '+text({state:'value',value:decision.value}) : displayed;
         return {
-          ...row, next:event.decision.next, expression:conditionText(event.decision),
+          ...row, next:decision.next, expression,
+          ...(visit.kind==='while' ? {changedWrites:group?.changedWrites,
+            returnObserved:visit.returnSeq>row.seq && row.seq===visit.conditions.at(-1).event.seq} : {}),
           originalExpression:event.decision.expression, children:row.iteration ? group?.children || [] : [],
           accesses:group?.accesses || new Map(), writes:group?.writes || new Set()
         };
@@ -187,6 +260,7 @@ const TraceNotebook = (() => {
       const reason = visit.exit;
       const row = project(visit,visit.conditions.slice(-1))[0];
       if(!row) return {reason,cells:null,caption:'条件判定の記録がありません。'};
+      if(visit.kind === 'while') return whileExit(visit,row);
       if(reason === 'condition-false' && !row.condition){
         const values = visit.control ? label(visit.control)+' = '+text(row.conditionAt[visit.control])+' で' : '';
         return {reason,cells:row.conditionAt,caption:values+'条件が成立せず、ループを抜ける。'};
@@ -203,7 +277,56 @@ const TraceNotebook = (() => {
       return {reason,cells:null,caption};
     }
 
+    function whileExit(visit,row){
+      const reason=visit.exit;
+      if(!row.condition){
+        const caption=reason==='condition-false' ? '条件が成立せず、ループを抜けます。'
+          : '条件不成立を観測しました。退出境界は未収録です。';
+        return {reason,cells:row.conditionAt,label:'終了判定時',caption};
+      }
+      if(row.end==='break'){
+        const caption=reason==='break' ? 'break でループを抜けます。'
+          : 'break を観測しました。退出境界は未収録です。';
+        return {reason,cells:row.bodyAfter,label:'break時',caption};
+      }
+      if(row.next==='limit'){
+        return {reason,cells:row.conditionAt,label:'停止判定時',caption:'条件は成立。安全上限により本体には入らず、実行を停止します。'};
+      }
+      if(visit.returnSeq !== undefined){
+        const point=api.projectTrace(record,{table:'statements',columns:visit.columns,
+          fromSeq:visit.returnSeq,toSeq:visit.returnSeq,limit:1}).data.rows[0];
+        const caption=reason==='program-ended' ? 'return でプログラムが終了しました。'
+          : 'return を観測しました。退出境界は未収録です。';
+        return {reason,cells:point.before,label:'return時',caption};
+      }
+      const cause=stopLabels[info.execution.reason] || stopLabels[reason];
+      const caption=reason ? (cause || '実行の中断')+'で停止しました。終了時の値は確定していません。'
+        : '終了境界は未収録です。';
+      return {reason,cells:null,caption};
+    }
+
+    function columnTime(visit,id){
+      if(!visit.references?.has(id)) return '本体後';
+      return visit.writes.has(id) ? '判定時 → 本体後' : '判定時';
+    }
+
+    function whileCell(row,id,visit){
+      const before=row.conditionAt[id];
+      const inCondition=visit.references.has(id), inBody=visit.writes.has(id);
+      if(inCondition && (!inBody || !row.condition || row.next==='limit')) return {value:before,note:'',point:'判定時 '};
+      if(row.bodyEndSeq===null && (row.returnObserved || !['condition-false','safety-limit','incomplete'].includes(row.end))){
+        return {value:inCondition?before:null,note:'本体後の値なし',point:'判定時 '};
+      }
+      const after=row.bodyAfter[id] || row.bodyAfter;
+      const note=row.bodyEndSeq!==null && after.state==='value' && same(before,after)
+        ? row.changedWrites?.has(id) ? '途中で変化' : row.writes.has(id) ? '同値を書込み' : '変更なし' : '';
+      if(!inCondition || same(before,after)) return {value:after,note,
+        ...(row.end==='break' ? {point:inCondition?'判定時とbreak時 ':'break時 '} : {})};
+      return {value:before,transition:{value:after,label:row.end==='break'?'break時':'本体後'},note};
+    }
+
     function cell(row,id){
+      if(row.source.kind==='while') return whileCell(row,id,all.get(row.visit));
       if(!row.condition) return {value:row.conditionAt[id], note:'変更なし'};
       if(!row.iteration) return {value:row.bodyAfter[id] || row.bodyAfter, note:''};
       const value = row.bodyAfter[id] || row.bodyAfter;
@@ -213,9 +336,9 @@ const TraceNotebook = (() => {
       update:row.updateSeq && update && !same(value,update) ? update : null};
     }
 
-    return {info, roots, visits, page, exit, cell, label:id=>names.get(id)||label(id), PAGE};
+    return {info, roots, visits, page, exit, cell, columnTime, label:id=>declarations.get(id)?.name||label(id), PAGE};
   }
 
-  return Object.freeze({create,sameCapture,text,conditionText});
+  return Object.freeze({create,canShow,sameCapture,text,conditionText});
 })();
 if(typeof module === 'object' && module.exports) module.exports=TraceNotebook;

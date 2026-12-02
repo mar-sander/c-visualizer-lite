@@ -5,11 +5,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require(process.env.TRACE_PLAYWRIGHT || 'playwright');
 const programs = require('./fixtures/programs.cjs');
+const whilePrograms = require('./fixtures/while-programs.cjs');
 
 const [url, out] = process.argv.slice(2);
 const main = body => '#include <stdio.h>\nint main(void){\n'+body+'\nreturn 0;\n}\n';
 const noFor = main('printf("for(i)");');
-const whileOnly = main('int i=0;\nwhile(i<3){\ni++;\n}\nprintf("%d",i);');
 const zero = main('int i,n=40;\nfor(i=3;i<2;i++){\nn=100;\n}\nprintf("%d",n);');
 const input = main('int a,b,i,s=0;\nscanf("%d",&a);\nscanf("%d",&b);\nfor(i=0;i<a;i++){\ns+=b;\n}\nprintf("%d",s);');
 const fn = body => 'int twice(int n);\n'+main(body)+'int twice(int n){return n*2;}\n';
@@ -275,7 +275,7 @@ check('data/disclosure-and-reuse',async page=>{
   await quick(page,'RESULT').click(); await quick(page,'TRACE TABLE').click();
   assert.equal(await page.locator('.trace-disclosure[aria-expanded=true]').count(),0);
 });
-for(const [name,code] of [['no-for-string',noFor],['while-only',whileOnly],['ordinary-output',main('printf("%d",3);')]]){
+for(const [name,code] of [['no-for-string',noFor],['ordinary-output',main('printf("%d",3);')]]){
   check('fallback/'+name,async page=>{
     await run(page,code); assert(await capture(page)); await noTable(page);
     assert.deepEqual((await nav(page)).map(e=>e[0].split(' ')[0]),['RESULT','STEP']);
@@ -284,6 +284,159 @@ for(const [name,code] of [['no-for-string',noFor],['while-only',whileOnly],['ord
     assert.equal(await count(page,'.trace-notebook'),0);
   });
 }
+check('while/sum-phase-navigation',async page=>{
+  await run(page,whilePrograms.sum);
+  const identity=await capture(page);
+  assert(identity);
+  assert.equal(await output(page),'15\n');
+  assert.equal(await hasTrace(page),1);
+  await enter(page);
+  order(await measure(page),'TRACE TABLE');
+  assert.equal(await page.locator('.trace-visit-caption h3').textContent(),'WHILE 01');
+  assert.deepEqual(await page.locator('.trace-grid thead th').allTextContents(),
+    ['判定順','条件式','判定','i判定時 → 本体後','sum本体後']);
+  const rows=grid(page);
+  assert.deepEqual((await gridFacts(page)).map(r=>r.slice(0,3)),[
+    ['1','1 <= 5','yes'],['2','2 <= 5','yes'],['3','3 <= 5','yes'],
+    ['4','4 <= 5','yes'],['5','5 <= 5','yes'],['6','6 <= 5','no']
+  ]);
+  assert.equal(await rows.first().locator('td').nth(2).locator('.trace-value').textContent(),'1 → 2');
+  assert.equal(await rows.first().locator('td').nth(2).locator('.trace-sr-only').textContent(),'判定時 1、本体後 2');
+  assert.equal(await rows.last().locator('td').nth(2).locator('.trace-value').textContent(),'6');
+  assert.equal(await rows.last().locator('td').nth(3).locator('.trace-missing').textContent(),'未実行');
+  assert.match(await rows.last().textContent(),/本体未実行/);
+  assert.equal(await page.locator('.trace-exit strong').textContent(),'終了判定時');
+  assert.deepEqual(await page.locator('.trace-exit dd').allTextContents(),['6','15']);
+  fit(await measure(page));
+  await shot(page,'while-sum-'+(await page.viewportSize()).width);
+  await quick(page,'RESULT').click();
+  assert.equal(await output(page),'15\n');
+  await quick(page,/^STEP 01/).click();
+  await setStep(page,4);
+  const viewed=await step(page);
+  assert.equal(viewed.index,3);
+  await quick(page,'TRACE TABLE').click();
+  await quick(page,/^STEP /).click();
+  assert.deepEqual(await step(page),viewed);
+  assert.deepEqual(await capture(page),identity);
+},profiles.find(profile=>profile.width===390));
+check('while/narrow-viewport-scroll-contains-values',async page=>{
+  await run(page,whilePrograms.sum);
+  await enter(page);
+  fit(await measure(page));
+  const scroll=page.locator('.trace-table-scroll');
+  const overflow=await scroll.evaluate(node=>node.scrollWidth>node.clientWidth);
+  assert(overflow);
+  await scroll.evaluate(node=>{node.scrollLeft=node.scrollWidth;});
+  assert(await scroll.evaluate(node=>node.scrollLeft>0));
+},{width:288,mobile:true,touch:true,dpr:2});
+check('while/mixed-roots-preserve-for',async page=>{
+  await run(page,whilePrograms.mixed);
+  assert.equal(await output(page),'12');
+  await enter(page);
+  assert.deepEqual(await page.locator('.trace-visit-caption h3').allTextContents(),['WHILE 01','LOOP 01','WHILE 02']);
+  assert.deepEqual((await gridFacts(page,1)).map(row=>row.slice(0,3)),[
+    ['0','0 < 2','yes'],['1','1 < 2','yes'],['2','2 < 2','no']
+  ]);
+  assert.equal(await count(page,'.trace-disclosure'),0);
+  await shot(page,'while-mixed-1280');
+});
+check('while/array-access-phase',async page=>{
+  await run(page,whilePrograms.withArrays);
+  assert.equal(await output(page),'4 8 13');
+  await enter(page);
+  const detail=grid(page).first().locator('.trace-access-detail');
+  assert.equal(await detail.locator('li').count(),0);
+  await detail.locator('summary').click();
+  await detail.locator('li').first().waitFor();
+  assert.deepEqual(await detail.locator('li').allTextContents(),[
+    '本体内の条件 読取 a[0] = 3（評価順、記録 7）',
+    '本体 読取 a[0] = 3（評価順、記録 8）',
+    '本体 書込 a[0] = 4（評価順、記録 8）'
+  ]);
+});
+check('while/break-then-return',async page=>{
+  await run(page,whilePrograms.withBreak);
+  await enter(page);
+  assert.equal(await grid(page).count(),1);
+  assert.equal(await grid(page).first().getAttribute('data-result'),'yes');
+  assert.equal(await page.locator('.trace-exit strong').textContent(),'break時');
+  assert.deepEqual(await page.locator('.trace-exit dd').allTextContents(),['1']);
+  await run(page,whilePrograms.withReturn);
+  assert.equal(await output(page),'ret');
+  await enter(page);
+  assert(!(await grid(page).last().textContent()).includes('return'));
+  await page.getByRole('button',{name:'最後へ'}).click();
+  assert.match(await grid(page).last().textContent(),/return で終了/);
+  assert.match(await grid(page).last().textContent(),/本体後の値なし/);
+  assert.equal(await page.locator('.trace-exit strong').textContent(),'return時');
+  assert.deepEqual(await page.locator('.trace-exit dd').allTextContents(),['20']);
+});
+check('while/partial-and-absence',async page=>{
+  const cap=events=>page.evaluate(events=>configureNormalTraceForTest({limits:{...LiteTraceCore.LIMITS,events}}),events);
+  await cap(3);
+  await run(page,whilePrograms.sum);
+  assert(await capture(page));
+  await noTable(page);
+  await click(page,'.result-flow-button');
+  assert.equal((await step(page)).index,0);
+  await cap(6);
+  await run(page,whilePrograms.sum);
+  await enter(page);
+  assert.equal(await grid(page).count(),1);
+  assert.equal(await grid(page).first().getAttribute('data-result'),'yes');
+  assert.match(await grid(page).first().textContent(),/未収録/);
+  assert.match(await page.locator('.trace-exit').textContent(),/終了境界は未収録/);
+});
+check('while/staged-input-and-invalidate',async page=>{
+  await run(page,whilePrograms.withInput);
+  await noTable(page);
+  const initial=await capture(page);
+  await feed(page,'2');
+  const pending=await capture(page);
+  assert.equal(pending.runId,initial.runId);
+  assert.equal(pending.revision,initial.revision+1);
+  await noTable(page);
+  await feed(page,'2\n7');
+  const revision=await capture(page);
+  assert.equal(revision.revision,pending.revision+1);
+  assert.equal(revision.runId,initial.runId);
+  await enter(page);
+  assert.equal(await grid(page).count(),3);
+  const detached=await page.locator('.trace-next').elementHandle();
+  await valueInput(page,'1\n8');
+  assert.equal(await capture(page),null);
+  await noTable(page);
+  await detached.evaluate(node=>node.click());
+  assert.equal(await count(page,'.trace-notebook'),0);
+  await click(page,'#input-submit');
+  await settle(page);
+  await enter(page);
+  assert.equal(await grid(page).count(),2);
+  await edit(page,whilePrograms.withInput+'\n');
+  assert.equal(await capture(page),null);
+  await noTable(page);
+});
+check('while/no-entry-on-error-or-safety-stop',async page=>{
+  for(const code of [main('int i;\nwhile(i){\nbreak;\n}'),whilePrograms.countTo(501)]){
+    await run(page,code);
+    await page.locator('.failure-state').waitFor();
+    assert.equal(await count(page,'.result-flow-button'),0);
+    await noTable(page);
+  }
+});
+check('while/500-lazy-pagination',async page=>{
+  await run(page,whilePrograms.countTo(500));
+  assert.equal(await output(page),'500');
+  await enter(page);
+  assert.equal(await grid(page).count(),18);
+  await page.getByRole('button',{name:'最後へ'}).click();
+  assert.equal(await grid(page).count(),15);
+  assert.deepEqual((await gridFacts(page)).at(-1).slice(0,3),['501','500 < 500','no']);
+  assert.equal(await page.getByRole('button',{name:'次の行 →'}).isDisabled(),true);
+  await page.getByRole('button',{name:'← 前の行'}).click();
+  assert.deepEqual((await gridFacts(page))[0].slice(0,3),['469','468 < 500','yes']);
+});
 check('flow/forward-and-back',async page=>{
   await run(page,programs.sum.code); await enter(page);
   await click(page,'.trace-back');

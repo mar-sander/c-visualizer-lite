@@ -1297,10 +1297,10 @@ function sameTraceNavigation(a,b){
 }
 
 function canShowTrace(capture){
-  if(capture?.identity.route!=='normal') return false;
+  if(capture?.identity.route!=='normal' || typeof TraceNotebook==='undefined') return false;
   const record=capture.record;
   if(!traceAvailability.has(record)){
-    traceAvailability.set(record,record.events.some(event=>event.kind==='loop-enter' && event.loop.kind==='for'));
+    traceAvailability.set(record,TraceNotebook.canShow(record));
   }
   return traceAvailability.get(record);
 }
