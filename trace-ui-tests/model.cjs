@@ -3,7 +3,10 @@ const assert=require('node:assert/strict');
 const {readFileSync,writeFileSync}=require('node:fs');
 const path=require('node:path');
 const {engines,api,normal,main,program}=require('../unified-trace-tests/support.cjs');
-const {create,text,sameCapture,conditionText}=require('../trace-ui-model.js');
+const {create,canShow,text,sameCapture,conditionText}=require('../trace-ui-model.js');
+const {createEngine}=require('../trace-tests/engine.cjs');
+const whilePrograms=require('./fixtures/while-programs.cjs');
+const {tokenize}=createEngine(path.resolve(__dirname,'..'));
 const demos=require('./fixtures/programs.cjs');
 const engine=engines();
 const rows=[];
@@ -14,7 +17,7 @@ function check(id,fn){
 function from(code,input,limits){
   const fixture=code.code ? code : {code:main(code),input,limits};
   const {record}=engine.run(fixture);
-  return {record,model:create(record,fixture.code)};
+  return {record,model:create(record,fixture.code,tokenize)};
 }
 const values=(rows,key,point='bodyAfter')=>rows.map(row=>text(row[point][key]));
 const sum=from(demos.sum);
@@ -123,13 +126,150 @@ check('unchanged-write',()=>{
   assert.equal(m.cell(m.page(m.roots[0]).rows[0],'main:x').note,'同値を書込み');
 });
 check('no-for-fallback',()=>{
-  const m=from('int i=0;\nwhile(i<3){\ni++;\n}').model;
+  const {model:m,record}=from('printf("for(i)");');
   assert.equal(m.roots.length,0);
+  assert.equal(canShow(record),false);
 });
 check('mixed-while-and-for',()=>{
-  const m=from('int i=0,j,s=0;\nwhile(i<2){\ni++;\n}\nfor(j=0;j<2;j++){\ns=s+1;\n}').model;
-  assert.equal(m.roots.length,1);
-  assert(m.roots.every(v=>v.kind==='for'));
+  const {model:m,record}=from({code:whilePrograms.mixed});
+  assert(canShow(record));
+  assert.deepEqual(m.roots.map(v=>[v.kind,v.number,v.parent]),[
+    ['while',1,null],['for',1,null],['while',2,null]
+  ]);
+  assert.deepEqual(m.roots.map(v=>m.exit(v).cells['main:s'].value),[4,10,12]);
+  const forVisit=m.roots[1];
+  assert.deepEqual([forVisit.control,forVisit.columns],['main:j',['main:j','main:s']]);
+  assert.deepEqual(m.page(forVisit).rows.map(row=>m.cell(row,'main:s').value.value),[7,10,10]);
+});
+check('while/sum-phase-and-exit',()=>{
+  const {model:m,record}=from({code:whilePrograms.sum});
+  assert(canShow(record));
+  const v=m.roots[0];
+  assert.equal(v.control,null);
+  assert.deepEqual(v.columns,['main:i','main:sum']);
+  assert.deepEqual(v.columns.map(id=>m.columnTime(v,id)),['判定時 → 本体後','本体後']);
+  const rows=m.page(v).rows;
+  assert.deepEqual(rows.map(row=>row.candidate),[1,2,3,4,5,6]);
+  assert.deepEqual(rows.map(row=>row.condition),[true,true,true,true,true,false]);
+  assert.deepEqual(rows.map(row=>m.cell(row,'main:i').value.value),[1,2,3,4,5,6]);
+  assert.deepEqual(rows.slice(0,-1).map(row=>m.cell(row,'main:i').transition.value.value),[2,3,4,5,6]);
+  assert.deepEqual(rows.slice(0,-1).map(row=>m.cell(row,'main:sum').value.value),[1,3,6,10,15]);
+  assert.equal(m.cell(rows.at(-1),'main:sum').value.state,'not-evaluated');
+  assert.deepEqual([m.exit(v).label,m.exit(v).cells['main:sum'].value],['終了判定時',15]);
+});
+for(const limit of [0,1,17,18]){
+  check('while/count-and-page/'+limit,()=>{
+    const {model:m,record}=from({code:whilePrograms.countTo(limit)});
+    const v=m.roots[0], pages=[m.page(v,0),m.page(v,1)], all=pages.flatMap(page=>page.rows);
+    assert(canShow(record));
+    assert.deepEqual(pages.map(page=>page.rows.length),[Math.min(18,limit+1),Math.max(0,limit-17)]);
+    assert.deepEqual(all.map(row=>row.iteration),[...Array.from({length:limit},(_,i)=>i+1),null]);
+    assert.equal(all.at(-1).condition,false);
+  });
+}
+check('while/lexical-refs-and-writes',()=>{
+  const {model:m}=from({code:whilePrograms.twoVariables});
+  const v=m.roots[0], rows=m.page(v).rows;
+  assert.deepEqual(v.columns,['main:i','main:limit','main:seen','main:held','main:t']);
+  assert.equal(m.columnTime(v,'main:limit'),'判定時');
+  assert.deepEqual(rows.map(row=>row.expression),['3 < 7','5 < 7','7 < 7']);
+  assert.equal(m.cell(rows[0],'main:held').note,'同値を書込み');
+  assert.equal(m.cell(rows[0],'main:t').note,'途中で変化');
+  assert.equal(rows[0].conditionAt['main:seen'].state,'uninitialized');
+  assert.equal(m.cell(rows[0],'main:seen').value.value,1);
+});
+check('while/cast-math-char-and-negative-zero',()=>{
+  const code='#include <math.h>\n'+main('int i=0,D=17;\nwhile((double)i + cos(0.0) < \'D\'){\nbreak;\n}');
+  const {model:m}=from({code});
+  const v=m.roots[0];
+  assert.equal(v.referencesIncomplete,false);
+  assert.deepEqual(v.columns,['main:i']);
+  assert.equal(m.page(v).rows[0].expression,'1 < 68');
+  const negative=from('double x=-0.0;\nwhile(x){\nbreak;\n}').model;
+  assert.equal(negative.page(negative.roots[0]).rows[0].expression,'x → −0');
+});
+check('while/constants-and-arithmetic',()=>{
+  const first=from('while(0){\nreturn 0;\n}').model;
+  assert.deepEqual(first.roots[0].columns,[]);
+  assert.equal(first.page(first.roots[0]).rows[0].expression,'0 → 0');
+  const arithmetic=from('int n=2;\nwhile(n-1){\nn--;\n}').model;
+  const rows=arithmetic.page(arithmetic.roots[0]).rows;
+  assert.deepEqual(rows.map(row=>row.expression),['n-1 → 1','n-1 → 0']);
+  assert.equal(arithmetic.cell(rows[0],'main:n').transition.value.value,1);
+});
+check('while/unknown-reference-fallback',()=>{
+  const {record}=from({code:whilePrograms.twoVariables});
+  const m=create(record,whilePrograms.twoVariables,()=>({ok:false}));
+  const v=m.roots[0];
+  assert(v.referencesIncomplete);
+  assert.deepEqual(v.columns,['main:seen','main:held','main:t','main:i']);
+  assert.equal(m.page(v).rows[2].expression,'7 < 7');
+});
+check('while/column-limits-and-array-phases',()=>{
+  const m=from('int i=0,a=1,b=2,c,d,e,f,g,h;\nint x[1]={1}, y[1]={2}, z[1]={3};\nwhile(i+a<b){\nc=x[i];\nd=y[i];\ne=z[i];\nf=1;\ng=2;\nh=3;\ni++;\n}').model;
+  const v=m.roots[0];
+  assert.deepEqual(v.columns,['main:i','main:a','main:b','main:c','main:d','main:e']);
+  assert.deepEqual(v.arrayColumns,['x[i]','y[i]']);
+  assert.equal(v.omitted,4);
+  const arrays=from({code:whilePrograms.withArrays}).model;
+  const entries=arrays.page(arrays.roots[0]).rows[0].accesses.get('a[i]');
+  assert.deepEqual(entries.map(({phase,id,value,mode,order})=>[phase,id,value,mode,order]),[
+    ['本体内の条件','a[0]',3,'read','evaluation'],['本体','a[0]',3,'read','evaluation'],['本体','a[0]',4,'write','evaluation']
+  ]);
+});
+check('while/break-boundary',()=>{
+  const {model:m}=from({code:whilePrograms.withBreak});
+  const v=m.roots[0], rows=m.page(v).rows;
+  assert.deepEqual(rows.map(row=>[row.condition,row.end]),[[true,'break']]);
+  assert.equal(m.cell(rows[0],'main:i').transition.label,'break時');
+  assert.equal(m.exit(v).cells['main:i'].value,1);
+});
+check('while/return-only-marks-last-page',()=>{
+  const {model:m}=from({code:whilePrograms.withReturn});
+  const v=m.roots[0], last=m.page(v,1).rows.at(-1);
+  assert.equal(m.page(v).rows.length,18);
+  assert(!m.page(v).rows.some(row=>row.returnObserved));
+  assert(last.returnObserved);
+  assert.equal(last.bodyEndSeq,null);
+  assert.deepEqual([m.cell(last,'main:i').value.value,m.cell(last,'main:i').note],[19,'本体後の値なし']);
+  assert.deepEqual([m.exit(v).label,m.exit(v).cells['main:i'].value],['return時',20]);
+});
+check('while/coverage-gates-and-real-no',()=>{
+  const cut=events=>from({code:whilePrograms.sum,limits:{events}});
+  const noCondition=cut(3);
+  assert.equal(noCondition.model.roots.length,0);
+  assert(!canShow(noCondition.record));
+  const partial=cut(6).model;
+  const v=partial.roots[0], rows=partial.page(v).rows;
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].condition,true);
+  assert.equal(partial.cell(rows[0],'main:sum').value.state,'not-recorded');
+  assert.equal(partial.exit(v).cells,null);
+  const no=cut(29).model, last=no.page(no.roots[0]).rows.at(-1);
+  assert.equal(last.condition,false);
+  assert.equal(last.exitReason,undefined);
+  assert.match(no.exit(no.roots[0]).caption,/退出境界は未収録/);
+  assert.equal(no.exit(no.roots[0]).cells['main:sum'].value,15);
+});
+check('while/500-and-existing-safety',()=>{
+  for(const [limit,answer] of [[500,false],[501,true]]){
+    const {model:m}=from({code:whilePrograms.countTo(limit)});
+    const v=m.roots[0], last=m.page(v,27).rows.at(-1);
+    assert.equal(v.conditions.length,501);
+    assert.deepEqual([last.candidate,last.iteration,last.condition],[501,null,answer]);
+    assert.equal(last.conditionAt['main:i'].value,500);
+    if(answer) assert.equal(m.exit(v).label,'停止判定時');
+  }
+});
+check('while/first-condition-error-and-body-error',()=>{
+  const first=from('int i;\nwhile(i<1){\ni++;\n}');
+  assert.equal(canShow(first.record),false);
+  const {model:m}=from('int a[2]={3,4},i=0,x=0;\nwhile(i<1){\ni++;\nx=a[i+1];\n}');
+  const v=m.roots[0], row=m.page(v).rows[0];
+  assert.equal(row.condition,true);
+  assert.equal(row.bodyEndSeq,null);
+  assert.equal(m.cell(row,'main:i').note,'本体後の値なし');
+  assert.match(m.exit(v).caption,/実行時エラー/);
 });
 check('function-fallback',()=>{
   const fn=program('int f(void){return 3;}','int x;\nx=f();');

@@ -140,6 +140,7 @@
 .trace-exit-values dt { color:var(--muted); }
 .trace-exit-values dt::after { content:' ='; }
 .trace-sr-only { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip-path:inset(50%); }
+.trace-cell > .trace-sr-only { inset-inline-start:0; }
 @container (max-width:390px) {
   .trace-visit { padding:8px; gap:8px; }
   .trace-grid :where(th,td) { padding:7px 7px; }

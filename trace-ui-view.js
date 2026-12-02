@@ -37,6 +37,38 @@ const TraceTableView = (() => {
     return td;
   }
 
+  function makeWhileCell(cell,time){
+    if(cell.value===null){
+      const td=el('td','trace-cell');
+      td.append(el('small','trace-cell-note',cell.note));
+      return td;
+    }
+    const td=makeCell(cell.value,cell.note);
+    if(cell.transition){
+      const {value,label}=cell.transition;
+      const pair=el('span','trace-value');
+      const visible=el('span','',TraceNotebook.text(cell.value)+' → ');
+      const after=el('span',value.state==='value'?'':'trace-missing',TraceNotebook.text(value));
+      pair.setAttribute('aria-hidden','true');
+      pair.append(visible,after);
+      const accessible=el('span','trace-sr-only','判定時 '+TraceNotebook.text(cell.value)+'、'+label+' '+TraceNotebook.text(value));
+      td.firstElementChild.replaceWith(pair,accessible);
+    }else if(cell.point || time==='判定時 → 本体後'){
+      const phase=cell.point || '判定時と本体後 ';
+      td.prepend(el('span','trace-sr-only',phase));
+    }
+    return td;
+  }
+
+  function whileDecisionNote(row){
+    if(!row.condition) return '本体未実行';
+    if(row.next==='limit') return '上限で停止・本体未実行';
+    if(row.end==='break') return 'break';
+    if(row.end==='program-ended' || row.returnObserved) return 'return で終了';
+    if(row.bodyEndSeq!==null) return '';
+    return row.end==='incomplete' ? (row.iteration ? '本体終了は未収録' : '本体未収録') : '本体の途中で停止';
+  }
+
   function renderAccesses(view, visit, row, key){
     const td = el('td','trace-cell trace-access-cell');
     const accesses = row.accesses.get(key) || [];
@@ -53,7 +85,8 @@ const TraceTableView = (() => {
     if(identical){
       td.append(el('small','trace-cell-note',
         (first.order==='evaluation'?(first.mode==='write'?'書込 ':'読取 '):(first.mode==='write'?'記録上の書込 ':'記録上の読取 '))+
-        first.id+(accesses.length>1?' ×'+accesses.length:'')));
+        first.id+(accesses.length>1?' ×'+accesses.length:'')+
+        (visit.kind==='while' && first.phase==='本体内の条件'?'（本体内の条件）':'')));
       if(accesses.length===1) return td;
     }
     const detail = el('details','trace-access-detail');
@@ -115,14 +148,17 @@ const TraceTableView = (() => {
 
   function renderVisit(view, visit, depth=0){
     const {model}=view;
+    const isWhile=visit.kind==='while';
+    const heading=(isWhile?'WHILE ':'LOOP ')+digits(visit.number);
     const section=el('section','trace-visit');
     section.dataset.visit=visit.id;
     section.dataset.depth=depth;
     const head=el('header','trace-visit-head');
     const top=el('div','trace-visit-caption');
     const close=model.exit(visit);
-    top.append(el(depth?'h4':'h3','','LOOP '+digits(visit.number)),el('small','',visit.header+'行目'));
-    head.append(top,el('code','trace-source',visit.code||'for (…)'));
+    top.append(el(depth?'h4':'h3','',heading),el('small','',visit.header+'行目'));
+    head.append(top,el('code','trace-source',visit.code|| (isWhile?'while (…)':'for (…)')));
+    if(visit.referencesIncomplete) head.append(el('p','trace-notice','条件に現れる変数を確認できませんでした。'));
     const slot=el('div','trace-page');
     section.append(head,slot);
     const n=visit.conditions.length;
@@ -131,7 +167,8 @@ const TraceTableView = (() => {
       return section;
     }
     if(visit.omitted){
-      head.append(el('p','trace-notice','本体・ヘッダの観測順に表示。他 '+visit.omitted+' 列は省略しています。'));
+      const order=isWhile?'条件の参照、本体の書込み順に表示。':'本体・ヘッダの観測順に表示。';
+      head.append(el('p','trace-notice',order+'他 '+visit.omitted+' 列は省略しています。'));
     }
     const pagination=el('div','trace-pages');
     const amount=el('span','trace-page-range');
@@ -157,13 +194,13 @@ const TraceTableView = (() => {
       if(!page.rows.length) return;
       pageIndex=index;
       const table=el('table','trace-grid');
-      const accessible=el('caption','trace-sr-only','LOOP '+digits(visit.number)+' '+visit.header+'行目');
+      const accessible=el('caption','trace-sr-only',heading+' '+visit.header+'行目');
       const thead=el('thead');
       const headings=el('tr');
-      headings.append(header(visit.control?model.label(visit.control):'反復',visit.control?'判定時':'判定順'),
+      headings.append(isWhile ? header('判定順') : header(visit.control?model.label(visit.control):'反復',visit.control?'判定時':'判定順'),
         header('条件式'),header('判定'));
       for(const key of visit.arrayColumns) headings.append(header(key,'実際の参照・書込'));
-      for(const id of visit.scalars) headings.append(header(model.label(id),'本体後'));
+      for(const id of visit.scalars) headings.append(header(model.label(id),model.columnTime(visit,id)));
       thead.append(headings);
       const body=el('tbody');
       const children=el('div','trace-inner-list');
@@ -174,16 +211,22 @@ const TraceTableView = (() => {
         const key=el('th','trace-value',visit.control?TraceNotebook.text(row.conditionAt[visit.control]):String(row.candidate));
         key.scope='row';
         const condition=el('td','trace-condition',row.expression);
-        if(row.expression!==row.originalExpression) condition.title=row.originalExpression;
+        if(row.expression!==row.originalExpression){
+          condition.title=row.originalExpression;
+          if(isWhile) condition.setAttribute('aria-label',row.originalExpression+'。評価結果 '+row.expression);
+        }
         const decision=el('td','trace-decision');
         decision.append(el('span','trace-choice',row.condition?'YES':'NO'));
-        if(row.next==='limit') decision.append(el('small','trace-cell-note','上限で停止'));
+        if(isWhile){
+          const note=whileDecisionNote(row);
+          if(note) decision.append(el('small','trace-cell-note',note));
+        }else if(row.next==='limit') decision.append(el('small','trace-cell-note','上限で停止'));
         else if(row.end==='break') decision.append(el('small','trace-cell-note','break'));
         tr.append(key,condition,decision);
         for(const key of visit.arrayColumns) tr.append(renderAccesses(view,visit,row,key));
         for(const id of visit.scalars){
           const cell=model.cell(row,id);
-          tr.append(makeCell(cell.value,cell.note,cell.update));
+          tr.append(isWhile ? makeWhileCell(cell,model.columnTime(visit,id)) : makeCell(cell.value,cell.note,cell.update));
         }
         body.append(tr);
         for(const child of row.children) children.append(childDisclosure(view,child,visit,row,depth));
@@ -192,7 +235,7 @@ const TraceTableView = (() => {
       const scroll=el('div','trace-table-scroll');
       scroll.tabIndex=0;
       scroll.setAttribute('role','region');
-      scroll.setAttribute('aria-label','LOOP '+digits(visit.number)+'の表をスクロール');
+      scroll.setAttribute('aria-label',heading+'の表をスクロール');
       scroll.append(table);
       slot.replaceChildren(scroll);
       if(children.childNodes.length) slot.append(children);
@@ -204,7 +247,7 @@ const TraceTableView = (() => {
 
     show(0,true);
     const footer=el('footer','trace-exit');
-    footer.append(el('strong','',close.checkpoint?'停止判定時':close.cells?'ループ終了時':'終了の記録'),
+    footer.append(el('strong','',close.label ?? (close.checkpoint?'停止判定時':close.cells?'ループ終了時':'終了の記録')),
       el('p','',close.caption));
     if(close.cells){
       const values = el('dl','trace-exit-values');
