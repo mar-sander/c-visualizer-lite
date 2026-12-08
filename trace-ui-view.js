@@ -8,6 +8,7 @@ const TraceTableView = (() => {
     if(text !== undefined) node.textContent=text;
     return node;
   }
+  const functionDisclosureStates=new WeakMap();
   const digits=n=>String(n).padStart(2,'0');
   const executionLabel={
     'waiting-input':'入力待ち', 'safety-stop':'安全停止',
@@ -113,37 +114,45 @@ const TraceTableView = (() => {
     return td;
   }
 
-  function childDisclosure(view, child, parent, row, depth){
-    const id = 'trace-inner-'+(++view.disclosureId);
-    const parentValue = parent.control ? view.model.label(parent.control)+' = '+TraceNotebook.text(row.conditionAt[parent.control])
-      : '反復 '+row.candidate;
-    const title = el('span','',parentValue+' のときの内側ループ');
-    const status = el('small','',row.candidate+'回目 · '+child.header+'行目');
-    const body = el('div','trace-nest-content');
-    body.id=id;
-    body.hidden=true;
-    const trigger=button('',()=>view.perform(()=>{
-      if(!body.hidden){
-        body.hidden=true;
-        trigger.setAttribute('aria-expanded','false');
-        return;
-      }
-      if(!body.childNodes.length){
-        body.append(renderVisit(view,child,depth+1));
-      }
-      body.hidden=false;
-      trigger.setAttribute('aria-expanded','true');
-    }),'trace-disclosure');
-    trigger.setAttribute('aria-expanded','false');
-    trigger.setAttribute('aria-controls',id);
-    const label = el('span','trace-disclosure-label');
-    label.append(title,status);
-    const chevron = el('span','trace-chevron');
+  function disclosure(view, label, content, open=false, onToggle){
+    const body=el('div','trace-nest-content');
+    body.id='trace-inner-'+(++view.disclosureId);
+    const trigger=button('',()=>view.perform(()=>setOpen(body.hidden)),'trace-disclosure');
+    trigger.setAttribute('aria-controls',body.id);
+    const chevron=el('span','trace-chevron');
     chevron.setAttribute('aria-hidden','true');
     trigger.append(label,chevron);
+    function setOpen(expanded){
+      if(expanded && !body.childNodes.length) body.append(content());
+      body.hidden=!expanded;
+      trigger.setAttribute('aria-expanded',String(expanded));
+      onToggle?.(expanded);
+    }
+    setOpen(open);
     const group=el('div','trace-disclosure-wrap');
     group.append(trigger,body);
     return group;
+  }
+
+  function childDisclosure(view, child, parent, row, depth){
+    const parentValue = parent.control ? view.model.label(parent.control)+' = '+TraceNotebook.text(row.conditionAt[parent.control])
+      : '反復 '+row.candidate;
+    const label=el('span','trace-disclosure-label');
+    label.append(el('span','',parentValue+' のときの内側ループ'),el('small','',row.candidate+'回目 · '+child.header+'行目'));
+    return disclosure(view,label,()=>renderVisit(view,child,depth+1));
+  }
+
+  function functionDisclosure(view,visit,state){
+    const label=el('span','trace-disclosure-label');
+    const partial=!view.model.info.coverage.complete && !visit.exit;
+    const iterations=(partial?'記録内 ':'')+visit.iterations+'回反復';
+    const returned=visit.callReturn==null?'':'　戻り値 '+visit.callReturn;
+    label.append(el('span','','LOOP '+digits(visit.number)+'　'+visit.header+'行目'),
+      el('small','',visit.callLabel+'・'+visit.call.id+'回目'),el('small','',iterations+returned));
+    return disclosure(view,label,()=>renderVisit(view,visit),state.open.has(visit.id),expanded=>{
+      if(expanded) state.open.add(visit.id);
+      else state.open.delete(visit.id);
+    });
   }
 
   function renderVisit(view, visit, depth=0){
@@ -157,7 +166,13 @@ const TraceTableView = (() => {
     const top=el('div','trace-visit-caption');
     const close=model.exit(visit);
     top.append(el(depth?'h4':'h3','',heading),el('small','',visit.header+'行目'));
-    head.append(top,el('code','trace-source',visit.code|| (isWhile?'while (…)':'for (…)')));
+    if(visit.call) head.append(el('p','trace-notice',visit.callLabel+'・'+visit.call.id+'回目（呼出元 '+visit.call.line+'行目）'));
+    head.prepend(top);
+    head.append(el('code','trace-source',visit.code|| (isWhile?'while (…)':'for (…)')));
+    if(visit.initial){
+      const initial=visit.initial.writes[0];
+      head.append(el('p','trace-notice','初期化　'+model.label(initial.id)+' = '+TraceNotebook.text(initial.after)));
+    }
     if(visit.referencesIncomplete) head.append(el('p','trace-notice','条件に現れる変数を確認できませんでした。'));
     const slot=el('div','trace-page');
     section.append(head,slot);
@@ -222,6 +237,10 @@ const TraceTableView = (() => {
           if(note) decision.append(el('small','trace-cell-note',note));
         }else if(row.next==='limit') decision.append(el('small','trace-cell-note','上限で停止'));
         else if(row.end==='break') decision.append(el('small','trace-cell-note','break'));
+        if(visit.call && view.onStep && row.flow?.state==='visible'){
+          const jump=button('STEP '+row.flow.step,()=>view.perform(()=>view.onStep(row.flow.step-1)), 'trace-button trace-button-small');
+          decision.append(jump);
+        }
         tr.append(key,condition,decision);
         for(const key of visit.arrayColumns) tr.append(renderAccesses(view,visit,row,key));
         for(const id of visit.scalars){
@@ -258,11 +277,14 @@ const TraceTableView = (() => {
       }
       if(values.childNodes.length) footer.append(values);
     }
+    if(visit.callReturn!==null && visit.callReturn!==undefined){
+      footer.append(el('p','','戻り値 '+visit.callReturn+(visit.callRestore===null?'':' → main の '+visit.callRestore)));
+    }
     section.append(footer);
     return section;
   }
 
-  function render(record, sourceText, isCurrent, onFailure){
+  function render(record, sourceText, isCurrent, onFailure, onStep){
     const model=TraceNotebook.create(record,sourceText);
     if(!model?.roots.length) return null;
 
@@ -270,7 +292,7 @@ const TraceTableView = (() => {
     region.setAttribute('role','region');
     region.setAttribute('aria-label','TRACE TABLE');
     region.tabIndex=-1;
-    const view={model,disclosureId:0,
+    const view={model,onStep,disclosureId:0,
       isCurrent:()=>region.isConnected && isCurrent(region),
       perform(action){
         if(!view.isCurrent()) return;
@@ -278,23 +300,30 @@ const TraceTableView = (() => {
       }
     };
     const {execution,coverage}=model.info;
-    if(execution.state!=='completed'){
-      region.append(el('p','trace-notice trace-execution',executionLabel[execution.state]||execution.state));
+    const executionState=execution.state ?? execution.status;
+    if(executionState!=='completed'){
+      region.append(el('p','trace-notice trace-execution',executionLabel[executionState]||executionState));
     }
     if(!coverage.complete){
       region.append(el('p','trace-notice trace-cut','記録を途中で打切り。確認できるのは '+coverage.afterSeq+' 番目の観測までです。'));
     }
     const visits=el('div','trace-root-list');
+    let state;
+    if(model.roots[0].call){
+      if(!functionDisclosureStates.has(record)) functionDisclosureStates.set(record,{open:new Set(),visible:3});
+      state=functionDisclosureStates.get(record);
+    }
     let current=0;
-    const load=button('次のループを表示',()=>view.perform(appendVisits));
-    function appendVisits(){
-      for(const visit of model.roots.slice(current,current+3)){
-        visits.append(renderVisit(view,visit));
+    const load=button('次のループを表示',()=>view.perform(()=>appendVisits(current+3)));
+    function appendVisits(end){
+      for(const visit of model.roots.slice(current,end)){
+        visits.append(visit.call ? functionDisclosure(view,visit,state) : renderVisit(view,visit));
         current++;
       }
       load.hidden=current>=model.roots.length;
+      if(state) state.visible=current;
     }
-    appendVisits();
+    appendVisits(state?.visible ?? 3);
     region.append(visits,load);
     return region;
   }

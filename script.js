@@ -713,7 +713,7 @@ function findClosingParenOutsideCharacter(code, openIndex){
 }
 
 // forヘッダを、初期化・条件・更新の3要素へ分けて構造として保持します。
-function parseForHeader(structuralCode){
+function parseForHeader(structuralCode, {clauseRanges = false, allowIdentifierUpdate = true} = {}){
   const code = String(structuralCode).trim();
   const forMatch = code.match(/^for\b/);
   if(!forMatch){
@@ -744,6 +744,14 @@ function parseForHeader(structuralCode){
   const headerText = code.slice(openIndex + 1, closeIndex);
   const clauses = [];
   let clause = '';
+  const ranges = [];
+  let clauseStart = openIndex + 1, offset = clauseStart;
+  function finishClause(){
+    clauses.push(clause.trim());
+    if(clauseRanges){
+      ranges.push({start:clauseStart + (clause.length-clause.trimStart().length), end:clauseStart+clause.trimEnd().length});
+    }
+  }
   let depth = 0;
   let inCharacter = false;
   let escaped = false;
@@ -764,13 +772,15 @@ function parseForHeader(structuralCode){
       return { ok:false, error:'forヘッダ内の丸かっこの対応を確認してください。' };
     }
     if(character === ';' && depth === 0 && !inCharacter){
-      clauses.push(clause.trim());
+      finishClause();
       clause = '';
+      clauseStart = offset + 1;
     }else{
       clause += character;
     }
+    offset += character.length;
   }
-  clauses.push(clause.trim());
+  finishClause();
 
   if(depth !== 0 || clauses.length !== 3){
     return { ok:false, error:'forヘッダは「初期化; 条件; 更新」の3つに分けて書いてください。' };
@@ -803,7 +813,7 @@ function parseForHeader(structuralCode){
     };
   }
 
-  const variableUpdate = parseVariableUpdate(updateText, false, true);
+  const variableUpdate = parseVariableUpdate(updateText, false, allowIdentifierUpdate);
   let update;
   if(variableUpdate){
     update = { type:'variable-update', value:variableUpdate };
@@ -831,8 +841,29 @@ function parseForHeader(structuralCode){
       source:initializationText
     },
     condition,
-    update
+    update,
+    ...(clauseRanges ? {ranges} : {})
   };
+}
+
+// FAのfor本体では既存スカラーへの単独更新または算術代入を扱います。
+function parseFunctionForStatement(text){
+  const update = parseVariableUpdate(text,true,true);
+  if(update) return {kind:'update',name:update.name,update};
+  const match = /^([A-Za-z_]\w*)\s*=\s*([\s\S]+);$/.exec(text);
+  return match ? {kind:'assign',name:match[1],expr:match[2].trim()} : null;
+}
+
+// 更新の計算だけを共有します。変数の書込みと観測は各実行経路で確定します。
+function calculateScalarUpdate(update, before, type, variables, variableTypes){
+  const operand = evaluateArithmeticExpression(update.operandExpression || String(Math.abs(update.amount)), variables, null, variableTypes);
+  if(!operand.ok) return operand;
+  const operands = convertArithmeticOperands({value:before,type}, operand);
+  if(!operands.ok) return operands;
+  const delta = update.operator === '-=' || update.operator === '--' ? -operands.rightValue : operands.rightValue;
+  const computed = convertScalarValue(operands.leftValue + delta, operands.type);
+  const converted = computed.ok ? convertScalarValue(computed.value,type) : computed;
+  return converted.ok ? {...converted,operand,operands,delta,computed:computed.value} : converted;
 }
 
 // whileヘッダから条件式を取り出し、対応する波かっこ形式か確認します。
@@ -2320,17 +2351,7 @@ function visualizeCodeUnchecked(trace = null){
 
     const type = getScalarType(name);
     const before = variables[name];
-    const operand = evaluateArithmeticExpression(update.operandExpression || String(Math.abs(update.amount)), variables, null, variableTypes);
-    if(!operand.ok){
-      addHint(hints, lineNo, '更新する値を確認', escapeHtml(operand.error));
-      warningLines.add(lineNo);
-      return { ok:false };
-    }
-    const operands = convertArithmeticOperands({value:before, type}, operand);
-    const computed = operands.ok
-      ? convertScalarValue(operands.leftValue + (update.operator === '-=' || update.operator === '--' ? -operands.rightValue : operands.rightValue), operands.type)
-      : operands;
-    const converted = computed.ok ? convertScalarValue(computed.value, type) : computed;
+    const converted = calculateScalarUpdate(update,before,type,variables,variableTypes);
     if(!converted.ok){
       addHint(hints, lineNo, '更新する値を確認', escapeHtml(converted.error));
       warningLines.add(lineNo);
@@ -2340,7 +2361,7 @@ function visualizeCodeUnchecked(trace = null){
     setScalarValue(name, after);
     const beforeDisplay = displayScalarValue(before, type);
     const afterDisplay = displayScalarValue(after, type);
-    const delta = update.operator === '-=' || update.operator === '--' ? -operands.rightValue : operands.rightValue;
+    const {operand,operands,delta} = converted;
     const direction = delta >= 0 ? '増やし' : '減らし';
     const conversionText = !Object.is(operands.leftValue, before) || !Object.is(operands.rightValue, operand.value)
       ? `演算前に両辺を${operands.type}型へ変換し、${displayScalarValue(operands.leftValue, operands.type)} と ${displayScalarValue(operands.rightValue, operands.type)} で計算しました。` : '';

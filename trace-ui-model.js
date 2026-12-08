@@ -48,6 +48,7 @@ const TraceNotebook = (() => {
 
   function canShow(record){
     if(!api?.describeTrace(record).tables.includes('loops')) return false;
+    if(record.route==='function') return record.events.some(event=>event.kind==='loop-enter');
     const waiting = new Map();
     for(const event of record.events){
       if(event.kind === 'loop-enter'){
@@ -126,6 +127,91 @@ const TraceNotebook = (() => {
     return confirmed.length === 1 ? confirmed[0] : null;
   }
 
+  function functionVisits(record, info, declarations, source){
+    const visits=new Map(),calls=new Map();
+    const lines=source.split(/\r?\n/);
+    let ordinal=0;
+    const format=value=>text({state:'value',value});
+    for(const event of record.events){
+      if(event.kind==='call') calls.set(event.call.scopeId,{...event.call,line:event.line});
+      else if(event.kind==='return') calls.get(event.scopeId).returning=event.returning;
+      else if(event.kind==='return-assign') calls.get(record.events[event.seq-2].scopeId).restore=event.writes[0];
+      if(!event.loop) continue;
+      const {visitId,control}=event.loop;
+      if(event.kind==='loop-enter'){
+        visits.set(visitId,{id:visitId,kind:'for',number:visits.size+1,header:event.line,
+          scopeId:event.scopeId,call:calls.get(event.scopeId),control:event.scopeId+':'+control,
+          code:lines[event.line-1]?.trim() || '',
+          conditions:[], iterations:0, writes:new Set(),bodyWrites:new Map(),arrayColumns:[]});
+        continue;
+      }
+      const visit=visits.get(visitId);
+      if(event.kind==='loop-condition'){
+        visit.conditions.push({event,ordinal:++ordinal});
+        if(event.decision.next==='body') visit.iterations++;
+      }
+      if(event.kind==='for-init') visit.initial=event;
+      if(event.kind==='loop-exit') visit.exit=event.reason;
+      if(['assign','update'].includes(event.kind)){
+        const id=event.writes[0].id;
+        visit.writes.add(id);
+        const iteration=event.loop.iteration;
+        if(!visit.bodyWrites.has(iteration)) visit.bodyWrites.set(iteration,new Set());
+        visit.bodyWrites.get(iteration).add(id);
+      }
+    }
+    const roots=[...visits.values()];
+    for(const visit of roots){
+      const candidates=unique([...visit.writes,...[...declarations.values()]
+        .filter(column=>column.scope===visit.scopeId).map(column=>column.id)])
+        .filter(id=>id!==visit.control && declarations.has(id));
+      visit.scalars=candidates.slice(0,MAX_SCALARS-1);
+      visit.columns=[visit.control,...visit.scalars];
+      visit.omitted=candidates.length-visit.scalars.length;
+      visit.callLabel=visit.call.callee+'('+visit.call.bindings.map(binding=>binding.expression).join(', ')+')';
+      visit.callReturn=visit.call.returning ? format(visit.call.returning.converted[1]) : null;
+      visit.callRestore=visit.call.restore ? visit.call.restore.id.slice('main:'.length)+' = '+text(visit.call.restore.after) : null;
+    }
+    function project(visit, selections){
+      if(!selections.length) return [];
+      const first=selections[0],last=selections.at(-1);
+      const {data}=api.projectTrace(record,{table:'loops',columns:visit.columns,fromSeq:first.event.seq,
+        toSeq:last.event.seq,limit:last.ordinal-first.ordinal+1});
+      const scoped=data.rows.filter(row=>row.visit===visit.id);
+      if(scoped.length!==selections.length) throw Error('Missing loop decision');
+      return scoped.map((row,index)=>{
+        const {event}=selections[index];
+        if(row.seq!==event.seq) throw Error('Mismatched loop decision');
+        const d=event.decision,c=d.comparison;
+        return {...row,next:d.next,expression:c?format(c.left)+' '+c.operator+' '+format(c.right)
+          :d.expression+' → '+format(d.evaluated[1]),originalExpression:d.expression,
+          children:[],writes:visit.bodyWrites.get(row.candidate)||new Set()};
+      });
+    }
+    function page(visit,index=0){
+      if(visits.get(visit.id)!==visit || !Number.isInteger(index) || index<0) throw TypeError('Invalid notebook page');
+      const start=index*PAGE;
+      return {start,total:visit.conditions.length,rows:project(visit,visit.conditions.slice(start,start+PAGE))};
+    }
+    function exit(visit){
+      const row=project(visit,visit.conditions.slice(-1))[0];
+      if(visit.exit==='condition-false') return {cells:row.conditionAt,caption:'条件が成立せず、ループを抜けます。'};
+      if(row?.next==='limit') return {cells:row.conditionAt,checkpoint:true,caption:'条件は成立しています。反復回数の上限に達し、本体に入る前に停止しました。'};
+      if(!info.coverage.complete) return {cells:null,caption:'記録打ち切りのため、ループの終了は未収録です。'};
+      return {cells:null,caption:'処理が停止し、このループの正常終了は記録されていません。'};
+    }
+    function cell(row,id){
+      if(row.next!=='body') return {value:row.conditionAt[id],note:'判定時'};
+      if(row.bodyEndSeq===null) return {value:row.bodyAfter,note:row.end==='incomplete'?'本体終了は未収録':'本体後の値は未確定'};
+      const value=row.bodyAfter[id]||row.bodyAfter;
+      const update=row.updateAfter[id];
+      return {value,update:update && !same(value,update)?update:null};
+    }
+    return {info,roots,visits:roots,page,exit,cell,PAGE,
+      columnTime:(visit,id)=>visit.writes.has(id)?'本体後':'本体後／判定時',
+      label:id=>declarations.get(id)?.name||label(id)};
+  }
+
   function create(record, source = '', tokenize = defaultTokenizer){
     if(!api) return null;
     const info = api.describeTrace(record);
@@ -139,6 +225,7 @@ const TraceNotebook = (() => {
       offset = page.nextOffset;
     } while(offset !== null);
 
+    if(record.route==='function') return functionVisits(record,info,declarations,source);
     const all = new Map();
     let ordinal = 0;
     const lines = source.split(/\r?\n/);

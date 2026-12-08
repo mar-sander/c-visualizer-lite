@@ -5,11 +5,11 @@ const FunctionAssistRouting = (() => {
   const syntaxCalls=new Set(['if','for','while','switch','sizeof','_Alignof','return']);
   const identifier=value=>/^[A-Za-z_]\w*$/.test(value);
   const inside=(offset,range)=>range&&range.start.offset<=offset&&offset<range.end.offset;
-  function classifyChecked(source,api){
+  function classifyChecked(source,api,options){
     const stop=(priority,message,catalog=null,evidence=null)=>({route:'DIAGNOSTIC',priority,message,catalog,evidence});
     if(typeof source!=='string'||!api||typeof api.inspectFunctionStructure!=='function')return stop('P0','関数の事前検査を利用できません。実行していません。');
     let catalog;
-    try{catalog=api.inspectFunctionStructure(source);}catch(_error){return stop('P0','関数の事前検査を完了できませんでした。実行していません。');}
+    try{catalog=api.inspectFunctionStructure(source,options);}catch(_error){return stop('P0','関数の事前検査を完了できませんでした。実行していません。');}
     const validRange=range=>range&&range.start&&range.end&&Number.isInteger(range.start.offset)&&Number.isInteger(range.end.offset)&&range.start.offset>=0&&range.end.offset>=range.start.offset&&range.end.offset<=source.length;
     if(!catalog||catalog.schemaVersion!==1||!classifications.has(catalog.classification)||typeof catalog.safeToUseNormalPath!=='boolean'||typeof catalog.canOfferFunctionConfirmation!=='boolean'||catalog.readyForExecution!==false||catalog.sourceLength!==source.length||
       !Array.isArray(catalog.functions)||!Array.isArray(catalog.calls)||!Array.isArray(catalog.diagnostics)||!Array.isArray(catalog.directives)||
@@ -75,8 +75,8 @@ const FunctionAssistRouting = (() => {
     }
     return {route:'NORMAL',priority:'P4',catalog,evidence};
   }
-  function classify(source,api=typeof FunctionPreflight==='undefined'?null:FunctionPreflight){
-    try{return classifyChecked(source,api);}
+  function classify(source,api=typeof FunctionPreflight==='undefined'?null:FunctionPreflight,options){
+    try{return classifyChecked(source,api,options);}
     catch(_error){return {route:'DIAGNOSTIC',priority:'P0',message:'関数の事前検査を安全に完了できませんでした。実行していません。',catalog:null,evidence:null};}
   }
   return Object.freeze({classify});

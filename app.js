@@ -1297,7 +1297,7 @@ function sameTraceNavigation(a,b){
 }
 
 function canShowTrace(capture){
-  if(capture?.identity.route!=='normal' || typeof TraceNotebook==='undefined') return false;
+  if(!capture || typeof TraceNotebook==='undefined') return false;
   const record=capture.record;
   if(!traceAvailability.has(record)){
     traceAvailability.set(record,TraceNotebook.canShow(record));
@@ -1393,7 +1393,8 @@ function showTraceTable(context=currentTraceNavigation()){
     TraceTableView.focus(flow.querySelector('.trace-quick-current'));
   };
   let region;
-  try{ region=TraceTableView.render(context.capture.record,resultCode,isCurrent,recover); }catch(_error){ /* Keep the current FLOW. */ }
+  const onStep=context.capture.identity.route==='function' ? index=>openFlowStep(index,true,true) : undefined;
+  try{ region=TraceTableView.render(context.capture.record,resultCode,isCurrent,recover,onStep); }catch(_error){ /* Keep the current FLOW. */ }
   if(!region){
     forgetDestination();
     return false;
@@ -1419,6 +1420,7 @@ function showTraceTable(context=currentTraceNavigation()){
   flowScreen='trace';
   traceView=region;
   flow.replaceChildren(region);
+  if(context.attempt.approved && context.attempt.reusable) context.attempt.viewSurface=region;
   TraceTableView.focus(region.querySelector('.trace-quick-current'));
   return true;
 }
@@ -1458,8 +1460,16 @@ function getCurrentNormalTrace(){
   return normalTraceSession.read(functionAssistAttempt);
 }
 
-// 関数TRACEも検証時だけ作り、既存の完了・待ち・停止画面で公開する。
-let functionTraceSession = null;
+// 通常TRACEと同じく初回実行時に生成し、nullは検証用の明示的な無効状態とします。
+let functionTraceSession;
+function beginFunctionTrace(action,attempt,operation){
+  try{
+    if(functionTraceSession===undefined && typeof LiteFunctionTrace!=='undefined'){
+      functionTraceSession=LiteFunctionTrace.createSession();
+    }
+    return functionTraceSession?.begin(action,attempt,operation);
+  }catch(_error){ return undefined; }
+}
 function configureFunctionTraceForTest(options){
   functionTraceSession?.clear();
   functionTraceSession = options && typeof LiteFunctionTrace !== 'undefined'
@@ -2009,7 +2019,9 @@ function showResultPage(allowPrevious = false){
     if(!showTraceTable()) openFlowStep(0);
   });
   result.append(viewFlow);
-  const navigation=makeTraceNavigation('result',currentTraceNavigation());
+  const traceContext=currentTraceNavigation();
+  if(functionAssistResult) appendUnobservedLoopNotice(result,functionAssistResult,traceContext?.capture);
+  const navigation=makeTraceNavigation('result',traceContext);
   if(navigation) placeResultNavigation(result,navigation);
   mountNormalResultState(result, display);
   const mountedValue = flow.querySelector('.result-value');
@@ -2232,6 +2244,34 @@ const restoreFunctionInputResult = function(attempt){
   showFinalSummary(finalState);markJumpableLines();showResultPage();
 };
 
+function appendUnobservedLoopNotice(host,result,capture){
+  if(capture && !canShowTrace(capture) && !capture.record.coverage.complete &&
+    result.steps.some(step=>step.functionEvent==='loop-enter')){
+    host.append(element('p','trace-notice trace-cut','記録打ち切りのため、ループの観測は未収録です。'));
+  }
+}
+
+function appendPartialFunctionTrace(host,attempt,result){
+  const capture=LiteTraceProjection.getCurrentTrace();
+  appendUnobservedLoopNotice(host,result,capture);
+  if(!canShowTrace(capture)) return;
+  const disclosure=element('details');
+  disclosure.append(element('summary','','TRACE TABLE'));
+  host.append(disclosure);
+  const isCurrent=()=>disclosure.isConnected && flow.contains(disclosure) &&
+    isFunctionAssistAttemptCurrent(attempt) && TraceNotebook.sameCapture(capture,LiteTraceProjection.getCurrentTrace());
+  disclosure.addEventListener('toggle',()=>{
+    if(!disclosure.open || disclosure.childElementCount>1 || !isCurrent()) return;
+    const unavailable=()=>element('p','trace-notice','トレース表を表示できませんでした。');
+    try{
+      const table=TraceTableView.render(capture.record,attempt.code,isCurrent,()=>{
+        disclosure.lastElementChild.replaceWith(unavailable());
+      });
+      disclosure.append(table || unavailable());
+    }catch(_error){ disclosure.append(unavailable()); }
+  });
+}
+
 const showFunctionInputWaiting = function(result, attempt){
   const adapted = adaptFunctionAssistResult(result), request = result.inputRequest;
   const card = createResultState(adapted, result.output);
@@ -2265,8 +2305,7 @@ let executeConfirmedFunctionAssist = function(attempt, action = 'run'){
   attempt.pendingFrom = attempt.status;
   attempt.status = action === 'input' ? 'INPUT_PENDING' : 'FUNCTION';
   attempt.viewSurface = null;
-  const traceAttempt = typeof functionTraceSession === 'undefined'
-    ? null : functionTraceSession?.begin(action,attempt,operationToken);
+  const traceAttempt = beginFunctionTrace(action,attempt,operationToken);
   let result;
   try{
     result = traceAttempt?.observer
@@ -2288,6 +2327,7 @@ let executeConfirmedFunctionAssist = function(attempt, action = 'run'){
         (attempt.surface && (!attempt.surface.isConnected || !flow.contains(attempt.surface)))) return;
       showFunctionInputWaiting(result, attempt);
       traceAttempt?.publish(traceLog);
+      appendPartialFunctionTrace(attempt.surface,attempt,result);
     };
     if(action === 'input' && result.steps.some(step => step.scanfInput)){
       showAnalysisPending();attempt.surface = flow.firstElementChild;
@@ -2301,6 +2341,7 @@ let executeConfirmedFunctionAssist = function(attempt, action = 'run'){
     const warnings = showFailure(adapted);
     saveHistory(attempt.code, 'check', adapted, warnings);
     traceAttempt?.publish(traceLog);
+    appendPartialFunctionTrace(flow.firstElementChild,attempt,result);
     return;
   }
   functionAssistResult = result;
@@ -2318,9 +2359,9 @@ let executeConfirmedFunctionAssist = function(attempt, action = 'run'){
     finalState = {...adapted, displayOutput:result.output};
     resultCode = attempt.code;resultScanfInput = inputSnapshot;
     showFinalSummary(finalState);markJumpableLines();resultRevealPending = true;
-    showResultPage();
     if(!sameCompletedInput) saveHistory(attempt.code, 'result', adapted);
     traceAttempt?.publish(traceLog);
+    showResultPage();
   };
   if(action === 'input')playInputInjection(complete);
   else playRunSuccessFeedback(complete);
@@ -2430,6 +2471,40 @@ function executeCode(action){
   }
 }
 
+// 説明は確定済みイベントと前後のスナップショットだけから作ります。
+function describeFunctionLoopStep(step, previous){
+  if(!step.loop) return '';
+  const {iteration,control}=step.loop;
+  const snapshot=(at,name)=>at?.scopesAtStep.find(scope=>scope.scopeId===step.scopeId)
+    ?.variables.find(variable=>variable.name===name);
+  const before=snapshot(previous,step.target)?.display ?? '未初期化';
+  const after=snapshot(step,step.target)?.display;
+  const typeName={int:'整数型',double:'実数型',float:'実数型',char:'文字型'};
+  const fmt=displayScalarValue;
+  switch(step.functionEvent){
+    case 'loop-enter': return 'for文に入り、初期化へ進みます。';
+    case 'for-init': return `初期化　${step.target} に ${after} を格納します。`;
+    case 'loop-condition': {
+      const d=step.loopDecision,c=d.comparison;
+      const value=c ? `${c.leftDisplay} ${c.operator} ${c.rightDisplay}` : fmt(d.evaluated.value,d.evaluated.type);
+      const next=d.next==='body'?'本体に入ります。':d.next==='limit'?'反復上限に達したため、本体には入りません。':'本体に入らず、ループを抜けます。';
+      return `${iteration}回目の判定　${d.expression} → ${value} → ${d.result?'YES':'NO'}。 ${next}`;
+    }
+    case 'loop-exit': return `条件が成立しなかったため、${control} = ${snapshot(step,control)?.display} の時点でループを終了します。`;
+    case 'assign': return `本体（${iteration}回目）　${step.target}：${before} → ${after}。`;
+    case 'for-update':
+    case 'update': {
+      const phase=step.functionEvent==='for-update'?'更新式':`本体（${iteration}回目）`;
+      const u=step.loopUpdate;
+      if(!u) return `${phase}　${step.target}：${before} → ${after}。`;
+      const operator=['-=','--'].includes(u.operator)?'−':'+';
+      const math=`${fmt(u.left,u.calculationType)} ${operator} ${fmt(u.right,u.calculationType)} = ${fmt(u.computed,u.calculationType)}`;
+      return `${phase}　${u.source}。 ${step.target} の更新前は ${before}、${u.operandExpression} の値は ${fmt(u.operand,u.operandType)}。 ${math} を計算し、${typeName[u.targetType]||u.targetType}の ${step.target} に ${after} を格納します。`;
+    }
+    default: return '';
+  }
+}
+
 const renderFunctionAssistStep = function(step){
   showExecutionLine(step.lineNo);
   const top = element('div', 'step-top');
@@ -2460,7 +2535,7 @@ const renderFunctionAssistStep = function(step){
     description.append(document.createTextNode('入力された整数 '),
       createInputNotation(step.scanfInput.inputDisplay),
       document.createTextNode(' を ' + step.scanfInput.target + ' に保存します。'));
-  }else description.textContent = descriptions[step.functionEvent] || '処理を確認します。';
+  }else description.textContent = describeFunctionLoopStep(step,currentSteps[activeStep-1]) || descriptions[step.functionEvent] || '処理を確認します。';
   detail.append(element('small', '', context), description);
   appendRecordedPrintfOutput(detail, step, true);
   if(step.castConversions?.length || step.mathCalls?.length) detail.append(element('p', '', describeExpressionDetails(step)));
@@ -2488,6 +2563,8 @@ const renderFunctionAssistStep = function(step){
     section.classList.toggle('is-active', scope.scopeId === step.activeScopeId);
     section.append(element('h4', '', scope.functionName === 'main' ? 'main' : `${scope.functionName}・${scope.callId}回目`));
     const boxes = element('div', 'scalar-boxes');
+    const loopScope=scope.scopeId!=='main' && currentSteps.some(item=>item.scopeId===scope.scopeId && item.functionEvent==='loop-enter');
+    const bindings=loopScope ? currentSteps.find(item=>item.scopeId===scope.scopeId && item.functionEvent==='arguments')?.argumentBindings : null;
     for(const variable of scope.variables){
       const box = element('div', 'scalar-variable');
       const key = `${scope.scopeId}:${variable.name}`;
@@ -2495,6 +2572,11 @@ const renderFunctionAssistStep = function(step){
       box.dataset.variableType = variable.type;
       const value = variable.display === '未初期化' ? '—' : variable.display;
       box.append(element('span', 'scalar-variable-name', `${variable.type} ${variable.name}`), element('span', 'scalar-variable-value', value));
+      if(loopScope){
+        const kind=bindings?.some(binding=>binding.parameterName===variable.name)?'仮引数':'局所変数';
+        const role=scope.scopeId===step.scopeId && step.loop?.control===variable.name ? kind+'・制御変数' : kind;
+        box.append(element('small','scalar-variable-history',role));
+      }
       if(previous.has(key) && previous.get(key) !== variable.display){
         box.append(element('span', 'scalar-variable-history', `${previous.get(key) === '未初期化' ? '—' : previous.get(key)} → ${value}`));
       }
