@@ -15,7 +15,7 @@ const FunctionPreflight = (() => {
   const numericLiteral = text => /^(?:\d+\.\d*|\.\d+|\d+)$/.test(text);
   const PRIORITY = ['AMBIGUOUS', 'UNKNOWN_CALL', 'UNSUPPORTED'];
 
-  function inspectFunctionStructure(source){
+  function inspectFunctionStructure(source, {allowSubfunctionFor = true} = {}){
     const diagnostics = [];
     const functions = [];
     const calls = [];
@@ -305,6 +305,30 @@ const FunctionPreflight = (() => {
         while(parent >= 0 && value(parent) !== '{') parent = parents[parent];
         return parent;
       }
+      // トークン境界で形を限定し、本文の式も実行せずに検査します。
+      function supportedFor(index, start){
+        if(!allowSubfunctionFor || index!==start || parents[index]!==open ||
+          value(index+1)!=='(' || typeof parseForHeader!=='function' ||
+          typeof parseFunctionForStatement!=='function' || typeof codeWithoutComments!=='function') return false;
+        const blockOpen=pairs.get(index+1)+1;
+        if(value(blockOpen)!=='{') return false;
+        const blockEnd=pairs.get(blockOpen);
+        const header=parseForHeader(codeWithoutComments(raw(index,blockOpen+1)),{allowIdentifierUpdate:false});
+        if(!header.ok || !inspectConditionalExpressionSyntax(header.initialization.expression) ||
+          !inspectConditionalExpressionSyntax(header.condition) ||
+          header.update.type==='assignment' && !inspectConditionalExpressionSyntax(header.update.expression)) return false;
+        let first=blockOpen+1;
+        for(let token=first;token<blockEnd;token++){
+          if(parents[token]!==blockOpen) continue;
+          if(['{','}','[',']'].includes(value(token))) return false;
+          if(value(token)!==';') continue;
+          const statement=parseFunctionForStatement(codeWithoutComments(raw(first,token+1)));
+          if(!statement || TYPES.has(statement.name) || NON_CALLS.has(statement.name) ||
+            statement.kind==='assign' && !inspectConditionalExpressionSyntax(statement.expr)) return false;
+          first=token+1;
+        }
+        return first===blockEnd;
+      }
       function inspectMathContainer(index){
         // Locate the existing expression context, never evaluate an argument.
         for(let parent=parents[index];parent>=0 && parent!==open;parent=parents[parent]){
@@ -381,7 +405,8 @@ const FunctionPreflight = (() => {
             if(value(end) === ';') end++;
           }
           fn.structures.push({ kind:ch, keywordRange:tokens[index].range, range:tokenRange(index, end), bodyRange:block });
-          if(fn.name !== 'main' && ['for', 'while', 'switch', 'do'].includes(ch)) diagnose('FUNCTION_CONTROL_UNSUPPORTED', 'サブ関数内のループ等は初期実行範囲外です。', tokens[index].range, 'UNSUPPORTED');
+          if(fn.name !== 'main' && ['for', 'while', 'switch', 'do'].includes(ch) &&
+            !(ch==='for' && supportedFor(index,start))) diagnose('FUNCTION_CONTROL_UNSUPPORTED', 'サブ関数内のループ等は初期実行範囲外です。', tokens[index].range, 'UNSUPPORTED');
         }
         if(ch === ';' && parents[index] === curly) statementStarts.set(curly, index + 1);
       }

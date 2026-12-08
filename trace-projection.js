@@ -7,6 +7,7 @@ const LiteTraceProjection = (() => {
   const functions = node ? require('./function-trace.js') : LiteFunctionTrace;
   const normalTables = Object.freeze(['statements', 'loops']);
   const functionTables = Object.freeze(['statements', 'calls']);
+  const functionLoopTables = Object.freeze([...functionTables,'loops']);
   const MAX_COLUMNS = 64;
   const MAX_PAGE_SIZE = 256;
   const MAX_ROWS = normal.LIMITS.events;
@@ -66,24 +67,29 @@ const LiteTraceProjection = (() => {
     if(typeof source !== 'string' || source.length > cap) invalid('UTF-8 document limit');
 
     // 既存記録器の先頭schemaを短く確認する。JSON全体の検証とUTF-8計測は旧readerが行う。
-    const header = /^[ \t\r\n]*\{[ \t\r\n]*"schema"[ \t\r\n]*:[ \t\r\n]*"(lite-trace\/[12])"/
+    const header = /^[ \t\r\n]*\{[ \t\r\n]*"schema"[ \t\r\n]*:[ \t\r\n]*"(lite-trace\/[123])"/
       .exec(source.slice(0, 160));
     if(header?.[1] === normal.SCHEMA) return normal.parse(source);
-    if(header?.[1] === functions.SCHEMA) return functions.parse(source);
+    if(header && [functions.SCHEMA,functions.LOOP_SCHEMA].includes(header[1])) return functions.parse(source);
 
     // キー順・エスケープが異なる外部文書でも、先読み前にUTF-8上限を検査する。
     if(normal.bytes(source) > cap) invalid('UTF-8 document limit');
     const schema = schemaOf(source);
     if(schema === normal.SCHEMA) return normal.parse(source);
-    if(schema === functions.SCHEMA) return functions.parse(source);
+    if([functions.SCHEMA,functions.LOOP_SCHEMA].includes(schema)) return functions.parse(source);
     invalid('unsupported record schema');
+  }
+
+  function tablesFor(reader,record){
+    if(reader===normal) return normalTables;
+    return record.schema===functions.LOOP_SCHEMA ? functionLoopTables : functionTables;
   }
 
   function describeTrace(record){
     const reader = readerFor(record);
     return Object.freeze({
       identity: identityOf(record),
-      tables: reader === normal ? normalTables : functionTables,
+      tables: tablesFor(reader,record),
       observed: Object.freeze({
         fromSeq: record.events.length ? 1 : null,
         toSeq: record.coverage.afterSeq,
@@ -180,7 +186,7 @@ const LiteTraceProjection = (() => {
       table = 'statements', columns = [],
       fromSeq = 1, toSeq = isNormal ? MAX_ROWS : MAX_SEQ, limit = MAX_ROWS
     } = readOptions(options, projectionKeys);
-    if(!(isNormal ? normalTables : functionTables).includes(table)) invalid('table for route');
+    if(!tablesFor(reader,record).includes(table)) invalid('table for route');
     if(!integer(fromSeq, 1, MAX_SEQ) || !integer(toSeq, fromSeq, MAX_SEQ) || !integer(limit, 0, MAX_ROWS)){
       invalid('projection range');
     }

@@ -68,7 +68,7 @@ record('QA1: 正式依存順とFUNCTION接続・入力伝達', () => {
   // L-QA1: one copy per standalone verifier; no production test dependency.
   const html=fs.readFileSync(path.join(__dirname,'index.html'),'utf8');
   const scripts=[...html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/g)].map(m=>m[1]);
-  const order=['safe-math-builtins.js','script.js','function-preflight.js','function-execution-core.js','function-assist-routing.js','app.js'];
+  const order=['safe-math-builtins.js','script.js','function-preflight.js','function-execution-core.js','function-assist-routing.js','trace-core.js','trace-recorder.js','function-trace.js','app.js'];
   if(!order.every((name,i)=>scripts.filter(s=>s===name).length===1 && (!i||scripts.indexOf(name)>scripts.indexOf(order[i-1]))))return false;
   const elements=new Map(['codeInput','outputResult','variableState','stepResult','codePreview','hintResult'].map(id=>[id,{value:'',innerHTML:'',textContent:''}]));
   const engine=vm.createContext({document:{getElementById:id=>elements.get(id)||null,querySelectorAll:()=>[],createElement:()=>({innerHTML:'',textContent:''})},window:{addEventListener(){}}});
@@ -78,15 +78,21 @@ record('QA1: 正式依存順とFUNCTION接続・入力伝達', () => {
   if(router.classify(code).route!=='CONFIRM' || router.classify('int main(void){return 0;}').route!=='NORMAL')return false;
   const app=fs.readFileSync(path.join(__dirname,'app.js'),'utf8');
   const gateway=app.match(/^let executeConfirmedFunctionAssist = function[\s\S]*?^};/m);
-  if(!gateway)return false;
-  let checks=0,calls=0,result,received;
+  const traceGateway=app.match(/^let functionTraceSession;\r?\nfunction beginFunctionTrace[\s\S]*?^}/m);
+  if(!gateway || !traceGateway)return false;
+  let checks=0,calls=0,result,received,observer;
   const context=vm.createContext({scanfInput:{value:'2\n5'},functionAssistInputGeneration:0,
     isFunctionAssistAttemptCurrent:()=>++checks===1,
-    FunctionExecutionCore:{execute(source,options){calls++;received=options;result=core.execute(source,options);return result;}}});
+    LiteFunctionTrace:vm.runInContext("LiteFunctionTrace",engine),
+    FunctionExecutionCore:{execute(source,options,traceObserver){
+      calls++;received=options;observer=traceObserver;
+      result=core.execute(source,options,traceObserver);return result;
+    }}});
+  vm.runInContext(traceGateway[0],context,{timeout:10000});
   // Stop after dispatch via the second current-attempt guard. Real UI is tested
   // in tests-function-assist / Stage5 / FA1, not simulated by this gateway check.
-  vm.runInContext(gateway[0]+'\nexecuteConfirmedFunctionAssist('+JSON.stringify({approved:true,status:'CONFIRM',operationToken:0,code})+');',context,{timeout:10000});
-  return calls===1 && received?.input==='2\n5' && result.ok && result.status==='completed' && result.output==='3' &&
+  vm.runInContext(gateway[0]+'\nexecuteConfirmedFunctionAssist('+JSON.stringify({approved:true,status:'CONFIRM',operationToken:0,runId:1,editGeneration:0,code})+');',context,{timeout:10000});
+  return calls===1 && !!observer && received?.input==='2\n5' && result.ok && result.status==='completed' && result.output==='3' &&
     result.variables.find(v=>v.name==='s')?.value===3;
 
 });

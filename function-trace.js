@@ -4,6 +4,8 @@ const LiteFunctionTrace = (() => {
   const common = typeof module === 'object' && module.exports ? require('./trace-core.js') : LiteTraceCore;
   const {bytes,valueOf} = common;
   const SCHEMA = 'lite-trace/2';
+  const LOOP_SCHEMA = 'lite-trace/3';
+  const LOOP_KINDS = new Set(['loop-enter','for-init','loop-condition','update','for-update','loop-exit']);
   const LIMITS = Object.freeze({events:4500, bytes:1048576, cells:80000, scopes:100});
   const DOCUMENT_BYTES = 1572864;
   const EVENT_BYTES = 262144;
@@ -13,6 +15,7 @@ const LiteFunctionTrace = (() => {
   const MAX_OUTPUT = 65536;
   const MAX_SOURCE = 60000;
   const MAX_STEPS = 5000;
+  const MAX_LOOP_ITERATIONS = 500; // v3記録の反復契約
   const FRAME_CELLS = 128;
   const TABLE_CELLS = 200000;
   const TYPES = ['int','char','float','double'];
@@ -21,7 +24,9 @@ const LiteFunctionTrace = (() => {
   const EXTRA = Object.freeze({
     declare:['writes'], assign:['writes'], call:['call'], arguments:['callId','parent','writes'],
     'branch-decision':['decision'], scanf:['input','writes'], 'input-wait':['request'],
-    printf:['stdout'], return:['returning'], 'return-assign':['callId','writes'], 'program-end':[]
+    printf:['stdout'], return:['returning'], 'return-assign':['callId','writes'], 'program-end':[],
+    'loop-enter':[], 'for-init':['writes'], 'loop-condition':['decision'],
+    update:['writes'], 'for-update':['writes'], 'loop-exit':['reason']
   });
   const CUTS = ['event-cap','byte-cap','cell-cap','scope-cap','event-size','node-cap'];
   const OBSERVERS = new WeakMap(), RECORDS = new WeakMap();
@@ -113,16 +118,32 @@ const LiteFunctionTrace = (() => {
     return stored?.type===source[0] && same(stored.cell,{state:'value',value:source[1]});
   }
 
+  function validVisit(loop, owner, callId){
+    return shape(loop,['sourceId','visitId','callId','control','iteration']) &&
+      int(loop.sourceId,0,MAX_SOURCE-1) && loop.visitId===owner+':'+loop.sourceId &&
+      loop.callId===callId && name(loop.control) && int(loop.iteration,0,MAX_LOOP_ITERATIONS+1);
+  }
+  function validPosition(position){
+    return shape(position,['offset','line','column']) && int(position.offset,0,MAX_SOURCE) &&
+      int(position.line,1,MAX_SOURCE+1) && int(position.column,1,MAX_SOURCE+1);
+  }
+  function validRange(range,line){
+    return shape(range,['start','end']) && validPosition(range.start) && validPosition(range.end) &&
+      range.start.line===line && range.end.line>=line && range.end.offset>range.start.offset &&
+      (range.end.line!==line || range.end.column-range.start.column===range.end.offset-range.start.offset);
+  }
+
   function inspect(doc) {
     if(!shape(doc,['schema','route',...IDENTITY,'events','execution','coverage','budget']) ||
-      doc.schema!==SCHEMA || doc.route!=='function' || !identityValid(doc) || !Array.isArray(doc.events)) invalid('envelope');
+      ![SCHEMA,LOOP_SCHEMA].includes(doc.schema) || doc.route!=='function' || !identityValid(doc) || !Array.isArray(doc.events)) invalid('envelope');
     const {events,execution,coverage,budget}=doc;
     if(!shape(coverage,['complete','afterSeq','reason']) || coverage.afterSeq!==events.length ||
       !(coverage.complete===true && coverage.reason===null || coverage.complete===false && CUTS.includes(coverage.reason))) invalid('coverage');
     if(!shape(budget,['limits','bytes','events','cells','scopes'])) invalid('budget');
     checkedLimits(budget.limits);
     if(budget.events!==events.length || !Object.keys(LIMITS).every(key=>int(budget[key],0,budget.limits[key]))) invalid('budget count');
-    const main=new Map(),known=new Set(),lifetimes=new Map();
+    const main=new Map(),known=new Set(),lifetimes=new Map(),visits=new Set(),sources=new Map(),totals=new Map();
+    let visit=null;
     let locals=null,active='main',call=null,nextCall=1,lastInput=-1,ordinal=0,waiting=null,ended=false;
     let usedBytes=0,usedCells=0,entries=0,output=0;
     const comparison=(op,a,b)=>{
@@ -139,7 +160,9 @@ const LiteFunctionTrace = (() => {
     for(const [index,e] of events.entries()){
       if(!e || !Object.hasOwn(EXTRA,e.kind)) invalid('event kind');
       const hasWrite=EXTRA[e.kind].includes('writes');
-      if(!shape(e,['seq','kind','line','scopeId',...EXTRA[e.kind],...(hasWrite?['delta']:[])]) ||
+      const hasLoop=Object.hasOwn(e,'loop');
+      if((hasLoop || LOOP_KINDS.has(e.kind)) && doc.schema!==LOOP_SCHEMA) invalid('loop schema');
+      if(!shape(e,['seq','kind','line','scopeId',...EXTRA[e.kind],...(hasWrite?['delta']:[]),...(hasLoop?['loop','range']:[])]) ||
         e.seq!==index+1 || !int(e.line,1,MAX_SOURCE+1) || !scopeId(e.scopeId) || ended || waiting) invalid('event sequence');
       const flow=e.kind;
       if(call?.phase==='planned' && flow!=='arguments' || call?.phase==='returned' && flow!=='return-assign' ||
@@ -157,6 +180,51 @@ const LiteFunctionTrace = (() => {
       }else if(e.scopeId!==active) invalid('active scope');
       if(['call','scanf','input-wait','printf','program-end'].includes(flow) && active!=='main') invalid('main event');
       const frame=active==='main'?main:locals;
+      if(hasLoop || LOOP_KINDS.has(flow) || visit){
+        const loop=e.loop;
+        if(call?.phase!=='body' || !validVisit(loop,active,call.id) || !validRange(e.range,e.line)) invalid('loop identity');
+        if(flow==='loop-enter'){
+          if(visit || visits.has(loop.visitId) || loop.iteration!==0 || e.range.start.offset!==loop.sourceId ||
+            frame.get(active+':'+loop.control)?.type!=='int') invalid('loop entry');
+          const previous=sources.get(loop.sourceId);
+          if(previous && (previous.control!==loop.control || previous.callee!==call.callee ||
+            previous.end!==e.range.end.offset)) invalid('loop source');
+          sources.set(loop.sourceId,{control:loop.control,callee:call.callee,end:e.range.end.offset});
+          visit={...loop,phase:'init',range:e.range};
+          visits.add(loop.visitId);
+        }else{
+          if(visit?.visitId!==loop.visitId || visit.control!==loop.control ||
+            e.range.start.offset<visit.range.start.offset || e.range.end.offset>visit.range.end.offset) invalid('loop owner');
+          const expected=visit.iteration+(flow==='loop-condition'?1:0);
+          if(loop.iteration!==expected) invalid('loop iteration');
+          if(flow==='for-init' && visit.phase==='init'){
+            if(e.writes?.[0]?.id!==active+':'+visit.control) invalid('loop control write');
+            visit.phase='condition';
+          }else if(flow==='loop-condition' && visit.phase==='condition'){
+            const d=e.decision, total=totals.get(loop.sourceId)||0;
+            if(!shape(d,['expression','evaluated','result','next','comparison']) || !text(d.expression,2048) || !d.expression ||
+              !typed(d.evaluated) || d.result!==(unpack(d.evaluated[1])!==0) ||
+              d.next!==(d.result?(total>=MAX_LOOP_ITERATIONS?'limit':'body'):'exit')) invalid('loop decision');
+            if(d.comparison!==null){
+              const c=d.comparison;
+              if(!shape(c,['operator','left','right','leftSource','rightSource']) ||
+                !num(c.left,'double') || !num(c.right,'double') || !text(c.leftSource,2048) || !text(c.rightSource,2048) ||
+                comparison(c.operator,unpack(c.left),unpack(c.right))!==d.result) invalid('loop comparison');
+            }
+            visit.iteration=expected;
+            visit.phase=d.next;
+            visit.conditionRange=e.range;
+            if(d.next==='body') totals.set(loop.sourceId,total+1);
+          }else if(flow==='for-update' && visit.phase==='body'){
+            if(e.writes?.[0]?.type!=='int') invalid('loop header update type');
+            visit.phase='condition';
+          }else if(flow==='loop-exit' && visit.phase==='exit'){
+            if(e.reason!=='condition-false' || e.range.start.offset!==visit.conditionRange.start.offset ||
+              e.range.end.offset!==visit.conditionRange.end.offset) invalid('loop exit');
+            visit=null;
+          }else if(!(['assign','update'].includes(flow) && visit.phase==='body')) invalid('loop transition');
+        }
+      }
       if(flow==='call'){
         const c=e.call;
         if(!shape(c,['id','callee','scopeId','target','returnType','bindings']) || c.id!==nextCall++ || !int(c.id,1,100) ||
@@ -253,6 +321,9 @@ const LiteFunctionTrace = (() => {
       usedBytes+=charge;
     }
     checkExecution(execution,coverage,events,active,call,nextCall-1,waiting,ended,ordinal);
+    if(coverage.complete && visit && !['error','safety-stop'].includes(execution.status)) invalid('unterminated loop');
+    if(coverage.complete && visit?.phase==='limit' &&
+      (execution.status!=='safety-stop' || execution.diagnostic.code!=='FOR_ITERATION_LIMIT')) invalid('loop safety stop');
     if(usedCells!==budget.cells || usedBytes!==budget.bytes || entries!==budget.scopes ||
       coverage.reason==='event-cap' && budget.events!==budget.limits.events ||
       coverage.reason==='scope-cap' && budget.scopes!==budget.limits.scopes ||
@@ -300,6 +371,19 @@ const LiteFunctionTrace = (() => {
     const kind=step.functionEvent, active=step.activeScopeId;
     const event={seq:step.step,kind,line:step.lineNo,scopeId:active};
     const write=(id,type,value)=>({id,type,before:state.get(id)||ABSENT,after:cell(value)});
+    if(step.loop){
+      event.loop={...step.loop};
+      event.range={start:{...step.range.start},end:{...step.range.end}};
+    }
+    if(kind==='loop-condition'){
+      const d=step.loopDecision,c=d.comparison;
+      event.decision={expression:d.expression,result:d.result,next:d.next,
+        evaluated:[d.evaluated.type,valueOf(d.evaluated.value)],comparison:c?{
+        operator:c.operator,left:valueOf(c.leftValue),right:valueOf(c.rightValue),
+        leftSource:c.leftSource,rightSource:c.rightSource
+      }:null};
+    }
+    if(kind==='loop-exit') event.reason=step.loopReason;
     if(kind==='call'){
       event.call={id:step.callId,callee:step.calleeName,scopeId:step.calleeName+'#'+step.callId,
         target:details.target,returnType:details.returnType,bindings:step.argumentBindings.map(b=>({
@@ -392,7 +476,8 @@ const LiteFunctionTrace = (() => {
         terminalStep:d?terminal.step:null,diagnostic:d?{code:d.code,phase:d.phase,line:d.lineNo,
           callLine:d.callLineNo,functionName:d.functionName}:null,request:product.inputRequest?{...product.inputRequest}:null};
       trace.hooks?.finish?.(freeze(execution));
-      return finishRecord({schema:SCHEMA,route:'function',...trace.identity,events:trace.events,execution,
+      const schema=trace.events.some(event=>event.loop) ? LOOP_SCHEMA : SCHEMA;
+      return finishRecord({schema,route:'function',...trace.identity,events:trace.events,execution,
         coverage:{complete:trace.cut===null,afterSeq:trace.events.length,reason:trace.cut},
         budget:{limits:trace.limits,events:trace.events.length,bytes:trace.bytes,cells:trace.cells,scopes:trace.scopes}});
     }catch(_error){return null;}
@@ -433,17 +518,60 @@ const LiteFunctionTrace = (() => {
     });
   }
 
+  // A row begins at a recorded decision and closes only at an observed update boundary.
+  function projectLoopRows(doc, fromSeq, toSeq, size, selected, pick){
+    const rows=[];
+    let row=null;
+    for(const event of doc.events){
+      if(!row && (rows.length>=size || event.seq>toSeq)) break;
+      const included=event.seq>=fromSeq && event.seq<=toSeq && rows.length<size;
+      if(event.kind==='loop-condition'){
+        if(included){
+          const {loop,decision}=event;
+          const next=decision.next;
+          const absence=next==='body'?(doc.coverage.complete?NOT_EVALUATED:UNRECORDED):NOT_EVALUATED;
+          row={seq:event.seq, visit:loop.visitId, candidate:loop.iteration,
+            iteration:next==='body'?loop.iteration:null, condition:decision.result,
+            source:{kind:'for'}, bodyEndSeq:null, updateSeq:null,
+            conditionAt:pick(event.scopeId), bodyAfter:absence, updateAfter:absence,
+            end:next==='limit'?'safety-limit':next==='exit'?'incomplete':
+              doc.coverage.complete?'aborted':'incomplete',
+            flow:doc.execution.status==='completed'?{state:'visible',step:event.seq}:{state:'no-flow-step'}};
+          rows.push(row);
+          if(next==='limit') row=null;
+        }
+      }else if(row && event.kind==='for-update'){
+        row.bodyAfter=pick(event.scopeId);
+        row.bodyEndSeq=event.seq-1;
+      }
+      for(const write of event.writes||[])if(selected.has(write.id)){
+        selected.set(write.id,{type:write.type,...write.after});
+      }
+      if(row && event.kind==='for-update'){
+        row.updateAfter=pick(event.scopeId);
+        row.updateSeq=event.seq;
+        row.end='update';
+        row=null;
+      }else if(row && event.kind==='loop-exit'){
+        row.end='condition-false';
+        row=null;
+      }
+    }
+    return rows;
+  }
+
   function project(doc,{table='statements',columns=[],fromSeq=1,toSeq=LIMITS.events+1,limit=LIMITS.events}={}){
     if(!isRecord(doc)) invalid('use parse for external data');
-    if(!['statements','calls'].includes(table) || !Array.isArray(columns) || columns.length>64 ||
+    if(!(['statements','calls'].includes(table) || table==='loops' && doc.schema===LOOP_SCHEMA) || !Array.isArray(columns) || columns.length>64 ||
       new Set(columns).size!==columns.length || !columns.every(id=>typeof id==='string' && id.length<=261 &&
         id.split(':').length===2 && scopeId(id.split(':')[0]) && name(id.split(':')[1])) ||
       !int(fromSeq,1,LIMITS.events+1) || !int(toSeq,fromSeq,LIMITS.events+1) || !int(limit,0,LIMITS.events)){
       invalid('projection options');
     }
-    const eligible=doc.events.filter(e=>e.seq>=fromSeq && e.seq<=toSeq && (table==='statements'||e.kind==='call')).length;
+    const eligible=doc.events.filter(e=>e.seq>=fromSeq && e.seq<=toSeq &&
+      (table==='statements' || e.kind===(table==='loops'?'loop-condition':'call'))).length;
     const size=Math.min(limit,eligible);
-    if(size*columns.length*2>TABLE_CELLS)invalid('projection cells');
+    if(size*columns.length*(table==='loops'?3:2)>TABLE_CELLS)invalid('projection cells');
     const {known,lifetimes}=RECORDS.get(doc);
     const selected=new Set(columns),state=new Map(),rows=[];
     const pick=(seq,onlyScope)=>Object.fromEntries(columns.filter(id=>!onlyScope || id.startsWith(onlyScope+':')).map(id=>{
@@ -451,6 +579,14 @@ const LiteFunctionTrace = (() => {
       if(lifetimes.get(scope)?.exit<=seq)return [id,ENDED];
       return [id,state.get(id)||(known.has(id)?UNDECLARED:doc.coverage.complete?MISSING:UNRECORDED)];
     }));
+    if(table==='loops'){
+      const cells=new Map(columns.map(id=>[id,undefined]));
+      const pickLoop=scope=>Object.fromEntries(columns.filter(id=>id.startsWith(scope+':')).map(id=>
+        [id,cells.get(id)||(known.has(id)?UNDECLARED:doc.coverage.complete?MISSING:UNRECORDED)]));
+      return freeze({schema:'lite-trace-table/2',route:'function',table,runId:doc.runId,revision:doc.revision,columns:[...columns],
+        execution:doc.execution,coverage:doc.coverage,range:{fromSeq,toSeq,limit,truncated:size<eligible},
+        rows:projectLoopRows(doc,fromSeq,toSeq,size,cells,pickLoop)});
+    }
     let current=null;
     for(const e of doc.events){
       if(!current && (rows.length>=size || e.seq>toSeq))break;
@@ -487,6 +623,6 @@ const LiteFunctionTrace = (() => {
     return freeze({schema:'lite-trace-table/2',route:'function',table,runId:doc.runId,revision:doc.revision,columns:[...columns],
       execution:doc.execution,coverage:doc.coverage,range:{fromSeq,toSeq,limit,truncated:size<eligible},rows});
   }
-  return Object.freeze({SCHEMA,LIMITS,parse,project,isRecord,create,observe,finish,createSession});
+  return Object.freeze({SCHEMA,LOOP_SCHEMA,LIMITS,parse,project,isRecord,create,observe,finish,createSession});
 })();
 if(typeof module==='object' && module.exports)module.exports=LiteFunctionTrace;

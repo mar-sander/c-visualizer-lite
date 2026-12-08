@@ -74,7 +74,7 @@ record('Stage5: 許可された依存順・RUN振分け・YESと明示入力接�
   const app=fs.readFileSync(path.join(__dirname,'app.js'),'utf8');
   const routing=fs.readFileSync(path.join(__dirname,'function-assist-routing.js'),'utf8');
   return app.includes('FunctionAssistRouting.classify(attempt.code)') && app.includes('FunctionExecutionCore.execute(attempt.code, {input:inputSnapshot})') &&
-    routing.includes('api.inspectFunctionStructure(source)') &&
+    routing.includes('api.inspectFunctionStructure(source,options)') &&
     ['script.js','workspace.js','tips.js','style.css','tests.html'].every(name=>!fs.readFileSync(path.join(__dirname,name),'utf8').includes('function-preflight'));
 });
 
