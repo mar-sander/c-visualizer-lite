@@ -229,63 +229,227 @@ editor.on('beforeChange', (_cm, change) => {
 });
 
 const sampleBody = {
-  arrayFor:[
-    'int a[5] = {0};', 'int i;', '',
-    'for(i = 0; i < 5; i++){', '    a[i] = i * 10;',
-    '    printf("%d\\n", a[i]);', '}'
-  ],
-  arrayBasic:['int a[3] = {10, 20, 30};', 'a[1] = 50;', 'printf("%d\\n", a[1]);'],
-  add:['int a = 10;', 'int b = 3;', 'int c = a + b;', 'printf("%d\\n", c);'],
-  sub:['int a = 10;', 'int b = 3;', 'int c = a - b;', 'printf("%d\\n", c);'],
-  mul:['int a = 10;', 'int b = 3;', 'int c = a * b;', 'printf("%d\\n", c);'],
-  div:['int a = 7;', 'int b = 2;', 'int c = a / b;', 'printf("%d\\n", c);'],
-  all:['int a = 10;', 'int b = 3;', 'int add = a + b;', 'int sub = a - b;', 'int mul = a * b;', 'int div = a / b;', 'printf("%d %d %d %d\\n", add, sub, mul, div);'],
-  precedence:['int x = 2 + 3 * 4;', 'int y = (2 + 3) * 4;', 'printf("%d %d\\n", x, y);'],
-  scanfTwo:[
-    'int a, b;',
-    'int sum;',
-    '',
-    'printf("1つ目の数は？ ");',
-    'scanf("%d", &a);',
-    'printf("2つ目の数は？ ");',
-    'scanf("%d", &b);',
-    '',
-    'sum = a + b;',
-    'printf("合計は%dです\\n", sum);',
-    ''
-  ],
-  ifBasic:[
-    'int x = 8;',
-    '',
-    'if(x > 5){',
-    '    printf("5より大きいです\\n");',
-    '}',
-    '',
-    'printf("判定終了\\n");'
-  ],
-  ifElse:[
-    'int score = 75;',
-    '',
-    'if(score >= 60){',
-    '    printf("合格です\\n");',
-    '}else{',
-    '    printf("不合格です\\n");',
-    '}',
-    ''
-  ],
-  scanfIf:[
-    'int score;',
-    '',
-    'printf("点数を入力してください: ");',
-    'scanf("%d", &score);',
-    '',
-    'if(score >= 60){',
-    '    printf("合格です\\n");',
-    '}else{',
-    '    printf("不合格です\\n");',
-    '}',
-    ''
-  ]
+  all:String.raw`#include <stdio.h>
+
+// 【2つの整数の四則演算を行うプログラム】
+
+int main(void){
+    int a = 10;
+    int b = 3;
+
+    // 加算・減算・乗算・除算の結果をそれぞれ求める
+    int add = a + b;
+    int sub = a - b;
+    int mul = a * b;
+    int div = a / b;
+
+    // 4つの計算結果を順番に表示する
+    printf("%d %d %d %d\n", add, sub, mul, div);
+    return 0;
+}`,
+  precedence:String.raw`#include <stdio.h>
+
+// 【括弧の有無による計算結果の違いを確認するプログラム】
+
+int main(void){
+    // 加算よりも乗算が優先される
+    int x = 2 + 3 * 4;
+
+    // 括弧内の計算が優先される
+    int y = (2 + 3) * 4;
+
+    // 2つの計算結果を表示する
+    printf("%d %d\n", x, y);
+    return 0;
+}`,
+  scanfTwo:String.raw`#include <stdio.h>
+
+// 【入力された2つの整数の合計を求めるプログラム】
+
+int main(void){
+    int a, b;
+    int sum;
+
+    // 1つ目の整数を入力し、aに格納する
+    printf("1つ目の数は？ ");
+    scanf("%d", &a);
+
+    // 2つ目の整数を入力し、bに格納する
+    printf("2つ目の数は？ ");
+    scanf("%d", &b);
+
+    // 2つの整数の合計を求めて表示する
+    sum = a + b;
+    printf("合計は%dです\n", sum);
+
+    return 0;
+}`,
+  ifBasic:String.raw`#include <stdio.h>
+
+// 【条件が成立したときだけ指定の処理を行うプログラム】
+
+int main(void){
+    int x = 8;
+
+    // xが5より大きい場合だけ処理を行う
+    if(x > 5){
+        printf("5より大きいです\n");
+    }
+
+    // 条件の成立・不成立に関係なく表示する
+    printf("判定終了\n");
+    return 0;
+}`,
+  ifElse:String.raw`#include <stdio.h>
+
+// 【点数に応じて合格・不合格を判定するプログラム】
+
+int main(void){
+    int score = 75;
+
+    // 条件の成立・不成立によって処理を分ける
+    if(score >= 60){
+        // 60点以上の場合
+        printf("合格です\n");
+    }else{
+        // 60点未満の場合
+        printf("不合格です\n");
+    }
+
+    return 0;
+}`,
+  scanfIf:String.raw`#include <stdio.h>
+
+// 【入力された点数から合格・不合格を判定するプログラム】
+
+int main(void){
+    int score;
+
+    // 点数を入力し、scoreに格納する
+    printf("点数を入力してください: ");
+    scanf("%d", &score);
+
+    // 条件の成立・不成立によって処理を分ける
+    if(score >= 60){
+        // 60点以上の場合
+        printf("合格です\n");
+    }else{
+        // 60点未満の場合
+        printf("不合格です\n");
+    }
+
+    return 0;
+}`,
+  arrayBasic:String.raw`#include <stdio.h>
+
+// 【配列の要素に値を代入し、取り出すプログラム】
+
+int main(void){
+    // 3つの整数を格納する配列を初期化する
+    int a[3] = {10, 20, 30};
+
+    // 添字1（2番目の要素）の値を変更する
+    a[1] = 50;
+
+    // 添字1の要素の値を表示する
+    printf("%d\n", a[1]);
+    return 0;
+}`,
+  arrayFor:String.raw`#include <stdio.h>
+
+// 【for文を使って配列の各要素に値を代入するプログラム】
+
+int main(void){
+    // 配列のすべての要素を0で初期化する
+    int a[5] = {0};
+    int i;
+
+    // iを0から4まで1ずつ増やしながら繰り返す
+    for(i = 0; i < 5; i++){
+        // 添字iの要素にiの10倍の値を代入する
+        a[i] = i * 10;
+
+        // 代入した要素の値を表示する
+        printf("%d\n", a[i]);
+    }
+    return 0;
+}`,
+  forBasic:String.raw`#include <stdio.h>
+
+// 【1から5までの整数を順番に表示するプログラム】
+
+int main(void){
+    int i;
+
+    // iを1から5まで1ずつ増やしながら繰り返す
+    for(i = 1; i <= 5; i++){
+        // 現在のiの値を表示する
+        printf("%d ", i);
+    }
+    printf("\n");
+    return 0;
+}`,
+  whileBasic:String.raw`#include <stdio.h>
+
+// 【1から5までの整数を順番に表示するプログラム】
+
+int main(void){
+    // 制御変数iを1で初期化する
+    int i = 1;
+
+    // iが5以下である間、処理を繰り返す
+    while(i <= 5){
+        // 現在のiの値を表示する
+        printf("%d ", i);
+
+        // iの値を1増やす
+        i++;
+    }
+    printf("\n");
+    return 0;
+}`,
+  nestedFor:String.raw`#include <stdio.h>
+
+// 【二重ループを使って行番号と列番号を表示するプログラム】
+
+int main(void){
+    int i, j;
+
+    // 外側のループで行番号を変化させる
+    for(i = 1; i <= 3; i++){
+        // 内側のループで列番号を変化させる
+        for(j = 1; j <= 4; j++){
+            // 現在の行番号と列番号を表示する
+            printf("(%d,%d) ", i, j);
+        }
+
+        // 内側のループが終了したら改行する
+        printf("\n");
+    }
+    return 0;
+}`,
+  functionBasic:String.raw`#include <stdio.h>
+
+// 【サブ関数を使って2つの整数の和を求めるプログラム】
+
+// サブ関数のプロトタイプ宣言
+int kasan(int a, int b);
+
+int main(void){
+    int s;
+
+    // 2と5を引数として渡し、戻り値をsに代入する
+    s = kasan(2, 5);
+    printf("s = %d\n", s);
+    return 0;
+}
+
+// 受け取った2つの整数の和を返すサブ関数
+int kasan(int a, int b){
+    int wa;
+    wa = a + b;
+    return wa;
+}`
 };
 
 // 常時表示の選択肢はHTML側に置き、解除対象だけをID単位で追加します。
@@ -293,11 +457,12 @@ const UNLOCK_CODES = new Map([['getsample', 'samples'], ['getmask', 'mask'], ['g
 const UNLOCK_KEY = 'c-visualizer-lite-unlocks-v1';
 const UNLOCKED_OPTIONS = {
   samples:[
-    ['add', '足し算'], ['sub', '引き算'], ['mul', '掛け算'],
-    ['div', '割り算'], ['all', '四則演算まとめ'], ['precedence', '括弧と計算順序'],
+    ['all', '四則演算まとめ'], ['precedence', '括弧と計算順序'],
     ['scanfTwo', '2つの数を入力する'], ['ifBasic', 'if文の基本'],
     ['ifElse', 'if〜else文'], ['scanfIf', '入力して条件判定'], ['arrayBasic', '配列の基本'],
-    ['arrayFor', '配列とfor文']
+    ['arrayFor', '配列とfor文'],
+    ['forBasic', 'for文の基本'], ['whileBasic', 'while文の基本'],
+    ['nestedFor', '二重ループの基本'], ['functionBasic', 'サブ関数の基本']
   ]
 };
 const UNLOCK_LABELS = {
@@ -2810,15 +2975,17 @@ editor.on('gutterClick', (_editor, line, gutter) => {
 });
 $('sample-select').addEventListener('change', event => {
   if(discardFunctionAssist()) invalidateResult();
-  const body = sampleBody[event.target.value];
-  if(!body) return;
-  const code = ['#include <stdio.h>', '', 'int main(void){', ...body.map(line => line ? `    ${line}` : ''), '    return 0;', '}'].join('\n');
+  const id = event.target.value;
+  const sample = sampleBody[id];
+  if(!sample) return;
+  const code = typeof sample === 'string' ? sample :
+    ['#include <stdio.h>', '', 'int main(void){', ...sample.map(line => line ? `    ${line}` : ''), '    return 0;', '}'].join('\n');
   // 入力教材は毎回、最初のscanfで待機する状態から始めます。
-  if(event.target.value === 'scanfTwo' || event.target.value === 'scanfIf'){
+  if(id === 'scanfTwo' || id === 'scanfIf'){
     scanfInput.value = '';
   }
   editor.setValue(code);
-  event.target.value = Object.keys(sampleBody).find(key => sampleBody[key] === body);
+  event.target.value = id;
 });
 $('visualize').addEventListener('click', runCode);
 inputSubmit.addEventListener('click', submitInput);

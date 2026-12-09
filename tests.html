@@ -5128,7 +5128,7 @@
           doc.getElementById('secret-code-open').click();
           doc.getElementById('secret-code-input').value = 'getsample';
           doc.getElementById('secret-code-form').dispatchEvent(new ui.Event('submit', {bubbles:true,cancelable:true}));
-          if(![...doc.getElementById('sample-select').options].some(option => option.value === 'add')) fail('SAMPLE unlockが退行しました');
+          if(![...doc.getElementById('sample-select').options].some(option => option.value === 'all')) fail('SAMPLE unlockが退行しました');
         });
       }catch(error){
         results.push({testCase:{name:'L-IO1 UI 初期化'},result:{passed:false,failures:[String(error)],actual:{output:'',warningCount:0}}});
@@ -5820,7 +5820,7 @@
         const failures = [];
         try{ await check(message => failures.push(message)); }
         catch(error){ failures.push(String(error)); }
-        results.push({testCase:{name:`L-SAMPLE1 ${name}`}, result:{passed:failures.length === 0,
+        results.push({testCase:{name:`SAMPLE ${name}`}, result:{passed:failures.length === 0,
           failures, actual:{output:'SAMPLE選択・実行を確認',warningCount:0}}});
       };
       const load = async () => {
@@ -5845,21 +5845,22 @@
           ui.resetUnlockFeedback();
         };
         const expectedCodes = {
-          "add": "#include <stdio.h>\n\nint main(void){\n    int a = 10;\n    int b = 3;\n    int c = a + b;\n    printf(\"%d\\n\", c);\n    return 0;\n}",
-          "sub": "#include <stdio.h>\n\nint main(void){\n    int a = 10;\n    int b = 3;\n    int c = a - b;\n    printf(\"%d\\n\", c);\n    return 0;\n}",
-          "mul": "#include <stdio.h>\n\nint main(void){\n    int a = 10;\n    int b = 3;\n    int c = a * b;\n    printf(\"%d\\n\", c);\n    return 0;\n}",
-          "div": "#include <stdio.h>\n\nint main(void){\n    int a = 7;\n    int b = 2;\n    int c = a / b;\n    printf(\"%d\\n\", c);\n    return 0;\n}",
-          "all": "#include <stdio.h>\n\nint main(void){\n    int a = 10;\n    int b = 3;\n    int add = a + b;\n    int sub = a - b;\n    int mul = a * b;\n    int div = a / b;\n    printf(\"%d %d %d %d\\n\", add, sub, mul, div);\n    return 0;\n}",
-          "precedence": "#include <stdio.h>\n\nint main(void){\n    int x = 2 + 3 * 4;\n    int y = (2 + 3) * 4;\n    printf(\"%d %d\\n\", x, y);\n    return 0;\n}",
-          "scanfTwo": "#include <stdio.h>\n\nint main(void){\n    int a, b;\n    int sum;\n\n    printf(\"1つ目の数は？ \");\n    scanf(\"%d\", &a);\n    printf(\"2つ目の数は？ \");\n    scanf(\"%d\", &b);\n\n    sum = a + b;\n    printf(\"合計は%dです\\n\", sum);\n\n    return 0;\n}",
-          "ifBasic": "#include <stdio.h>\n\nint main(void){\n    int x = 8;\n\n    if(x > 5){\n        printf(\"5より大きいです\\n\");\n    }\n\n    printf(\"判定終了\\n\");\n    return 0;\n}",
-          "ifElse": "#include <stdio.h>\n\nint main(void){\n    int score = 75;\n\n    if(score >= 60){\n        printf(\"合格です\\n\");\n    }else{\n        printf(\"不合格です\\n\");\n    }\n\n    return 0;\n}",
-          "scanfIf": "#include <stdio.h>\n\nint main(void){\n    int score;\n\n    printf(\"点数を入力してください: \");\n    scanf(\"%d\", &score);\n\n    if(score >= 60){\n        printf(\"合格です\\n\");\n    }else{\n        printf(\"不合格です\\n\");\n    }\n\n    return 0;\n}",
-          "arrayBasic": "#include <stdio.h>\n\nint main(void){\n    int a[3] = {10, 20, 30};\n    a[1] = 50;\n    printf(\"%d\\n\", a[1]);\n    return 0;\n}",
-          "arrayFor": "#include <stdio.h>\n\nint main(void){\n    int a[5] = {0};\n    int i;\n\n    for(i = 0; i < 5; i++){\n        a[i] = i * 10;\n        printf(\"%d\\n\", a[i]);\n    }\n    return 0;\n}",
-};
-        const labels = ['足し算', '引き算', '掛け算', '割り算', '四則演算まとめ', '括弧と計算順序',
-          '2つの数を入力する', 'if文の基本', 'if〜else文', '入力して条件判定', '配列の基本', '配列とfor文'];
+          "all": "#include <stdio.h>\n\n// 【2つの整数の四則演算を行うプログラム】\n\nint main(void){\n    int a = 10;\n    int b = 3;\n\n    // 加算・減算・乗算・除算の結果をそれぞれ求める\n    int add = a + b;\n    int sub = a - b;\n    int mul = a * b;\n    int div = a / b;\n\n    // 4つの計算結果を順番に表示する\n    printf(\"%d %d %d %d\\n\", add, sub, mul, div);\n    return 0;\n}",
+          "precedence": "#include <stdio.h>\n\n// 【括弧の有無による計算結果の違いを確認するプログラム】\n\nint main(void){\n    // 加算よりも乗算が優先される\n    int x = 2 + 3 * 4;\n\n    // 括弧内の計算が優先される\n    int y = (2 + 3) * 4;\n\n    // 2つの計算結果を表示する\n    printf(\"%d %d\\n\", x, y);\n    return 0;\n}",
+          "scanfTwo": "#include <stdio.h>\n\n// 【入力された2つの整数の合計を求めるプログラム】\n\nint main(void){\n    int a, b;\n    int sum;\n\n    // 1つ目の整数を入力し、aに格納する\n    printf(\"1つ目の数は？ \");\n    scanf(\"%d\", &a);\n\n    // 2つ目の整数を入力し、bに格納する\n    printf(\"2つ目の数は？ \");\n    scanf(\"%d\", &b);\n\n    // 2つの整数の合計を求めて表示する\n    sum = a + b;\n    printf(\"合計は%dです\\n\", sum);\n\n    return 0;\n}",
+          "ifBasic": "#include <stdio.h>\n\n// 【条件が成立したときだけ指定の処理を行うプログラム】\n\nint main(void){\n    int x = 8;\n\n    // xが5より大きい場合だけ処理を行う\n    if(x > 5){\n        printf(\"5より大きいです\\n\");\n    }\n\n    // 条件の成立・不成立に関係なく表示する\n    printf(\"判定終了\\n\");\n    return 0;\n}",
+          "ifElse": "#include <stdio.h>\n\n// 【点数に応じて合格・不合格を判定するプログラム】\n\nint main(void){\n    int score = 75;\n\n    // 条件の成立・不成立によって処理を分ける\n    if(score >= 60){\n        // 60点以上の場合\n        printf(\"合格です\\n\");\n    }else{\n        // 60点未満の場合\n        printf(\"不合格です\\n\");\n    }\n\n    return 0;\n}",
+          "scanfIf": "#include <stdio.h>\n\n// 【入力された点数から合格・不合格を判定するプログラム】\n\nint main(void){\n    int score;\n\n    // 点数を入力し、scoreに格納する\n    printf(\"点数を入力してください: \");\n    scanf(\"%d\", &score);\n\n    // 条件の成立・不成立によって処理を分ける\n    if(score >= 60){\n        // 60点以上の場合\n        printf(\"合格です\\n\");\n    }else{\n        // 60点未満の場合\n        printf(\"不合格です\\n\");\n    }\n\n    return 0;\n}",
+          "arrayBasic": "#include <stdio.h>\n\n// 【配列の要素に値を代入し、取り出すプログラム】\n\nint main(void){\n    // 3つの整数を格納する配列を初期化する\n    int a[3] = {10, 20, 30};\n\n    // 添字1（2番目の要素）の値を変更する\n    a[1] = 50;\n\n    // 添字1の要素の値を表示する\n    printf(\"%d\\n\", a[1]);\n    return 0;\n}",
+          "arrayFor": "#include <stdio.h>\n\n// 【for文を使って配列の各要素に値を代入するプログラム】\n\nint main(void){\n    // 配列のすべての要素を0で初期化する\n    int a[5] = {0};\n    int i;\n\n    // iを0から4まで1ずつ増やしながら繰り返す\n    for(i = 0; i < 5; i++){\n        // 添字iの要素にiの10倍の値を代入する\n        a[i] = i * 10;\n\n        // 代入した要素の値を表示する\n        printf(\"%d\\n\", a[i]);\n    }\n    return 0;\n}",
+          "forBasic": "#include <stdio.h>\n\n// 【1から5までの整数を順番に表示するプログラム】\n\nint main(void){\n    int i;\n\n    // iを1から5まで1ずつ増やしながら繰り返す\n    for(i = 1; i <= 5; i++){\n        // 現在のiの値を表示する\n        printf(\"%d \", i);\n    }\n    printf(\"\\n\");\n    return 0;\n}",
+          "whileBasic": "#include <stdio.h>\n\n// 【1から5までの整数を順番に表示するプログラム】\n\nint main(void){\n    // 制御変数iを1で初期化する\n    int i = 1;\n\n    // iが5以下である間、処理を繰り返す\n    while(i <= 5){\n        // 現在のiの値を表示する\n        printf(\"%d \", i);\n\n        // iの値を1増やす\n        i++;\n    }\n    printf(\"\\n\");\n    return 0;\n}",
+          "nestedFor": "#include <stdio.h>\n\n// 【二重ループを使って行番号と列番号を表示するプログラム】\n\nint main(void){\n    int i, j;\n\n    // 外側のループで行番号を変化させる\n    for(i = 1; i <= 3; i++){\n        // 内側のループで列番号を変化させる\n        for(j = 1; j <= 4; j++){\n            // 現在の行番号と列番号を表示する\n            printf(\"(%d,%d) \", i, j);\n        }\n\n        // 内側のループが終了したら改行する\n        printf(\"\\n\");\n    }\n    return 0;\n}",
+          "functionBasic": "#include <stdio.h>\n\n// 【サブ関数を使って2つの整数の和を求めるプログラム】\n\n// サブ関数のプロトタイプ宣言\nint kasan(int a, int b);\n\nint main(void){\n    int s;\n\n    // 2と5を引数として渡し、戻り値をsに代入する\n    s = kasan(2, 5);\n    printf(\"s = %d\\n\", s);\n    return 0;\n}\n\n// 受け取った2つの整数の和を返すサブ関数\nint kasan(int a, int b){\n    int wa;\n    wa = a + b;\n    return wa;\n}",
+        };
+        const labels = ['四則演算まとめ', '括弧と計算順序',
+          '2つの数を入力する', 'if文の基本', 'if〜else文', '入力して条件判定', '配列の基本', '配列とfor文',
+          'for文の基本', 'while文の基本', '二重ループの基本', 'サブ関数の基本'];
         const options = () => [...ui.document.getElementById('sample-select').options].slice(1);
         await record('初回getsampleで12種類・ID・名称・順序', fail => {
           unlock();
@@ -5989,13 +5990,88 @@
             if(editor.getValue() === code || select.value !== '') fail('自由編集または手入力の選択解除ができません');
           });
         }
-        const legacyOutputs = {add:'13\n',sub:'7\n',mul:'30\n',div:'3\n',all:'13 7 30 3\n',precedence:'14 20\n'};
+        const legacyOutputs = {all:'13 7 30 3\n',precedence:'14 20\n'};
         for(const [id, expected] of Object.entries(legacyOutputs)){
           await record(`${id} 既存SAMPLEのRUN結果維持`, async fail => {
             choose(id); await run();
             if(output() !== expected || !ui.eval('hasCurrentResult()')) fail('既存SAMPLEの結果が違います');
           });
         }
+        const loopOutput = '1 2 3 4 5 \n';
+        const gridOutput = '(1,1) (1,2) (1,3) (1,4) \n(2,1) (2,2) (2,3) (2,4) \n(3,1) (3,2) (3,3) (3,4) \n';
+        const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+        const get = expression => ui.eval(expression);
+        const sampleCases = [
+          {id:'forBasic', output:loopOutput, variables:{i:6}, loops:[[5, 'i', 6]]},
+          {id:'whileBasic', output:loopOutput, variables:{i:6}, loops:[[5, 'i', 6]]},
+          {id:'nestedFor', output:gridOutput, variables:{i:4,j:5},
+            loops:[[3, 'i', 4], [4, 'j', 5], [4, 'j', 5], [4, 'j', 5]]},
+          {id:'functionBasic', output:'s = 7\n', variables:{s:7}}
+        ];
+        for(const example of sampleCases){
+          await record('' + example.id + ' 切替・RUN・FLOW・履歴', async fail => {
+            const beforeHistory = get('historyEntries.length');
+            choose(example.id);
+            if(!idle() || get('LiteTraceProjection.getCurrentTrace()') || get('functionAssistResult') ||
+              get('historyEntries.length') !== beforeHistory) fail('SAMPLE選択時に前回の状態が残るか、自動RUNが発生しました');
+
+            doc.getElementById('visualize').click();
+            const confirm = doc.querySelector('.function-assist-accept');
+            if(example.loops ? !!confirm : !confirm) fail('Function Assistの確認経路が違います');
+            if(confirm){
+              if(get('historyEntries.length') !== beforeHistory || get('hasCurrentResult()')) fail('YES前に実行しました');
+              confirm.click();
+            }
+            await waitForUiResult(ui);
+            const rawOutput = get('functionAssistResult?.output ?? window.cVisualizerLiteResult.output');
+            if(output() !== example.output || rawOutput !== example.output) fail('出力の空白・改行を含めた一致に失敗しました');
+            const variables = get('Object.fromEntries(finalState.variables.map(([name, value]) => [name, Number(value)]))');
+            if(!equal(variables, example.variables)) fail('最終変数が違います');
+            if(get('historyEntries[0].code') !== expectedCodes[example.id]) fail('履歴に実行コードが保存されません');
+
+            if(example.loops){
+              // TRACE TABLEと同じ投影から、各訪問のYES/NOと末尾の判定時点を照合します。
+              const table = get('TraceNotebook.create(LiteTraceProjection.getCurrentTrace().record, resultCode)');
+              const observed = table.visits.map((visit, index) => {
+                const rows = table.page(visit).rows;
+                const control = visit.columns.find(id => table.label(id) === example.loops[index]?.[1]);
+                return [rows.filter(row => row.condition).length, rows.filter(row => !row.condition).length,
+                  rows.at(-1).condition, rows.at(-1).conditionAt[control]?.value];
+              });
+              if(!equal(observed, example.loops.map(([yes,,last]) => [yes,1,false,last]))) fail('各ループの判定回数または最後の制御変数が違います');
+            }else{
+              const steps = get('functionAssistResult.steps');
+              const returned = steps.find(step => step.functionName === 'kasan' && step.functionEvent === 'return');
+              const locals = returned?.scopesAtStep.find(scope => scope.functionName === 'kasan')?.variables;
+              const assigned = steps.find(step => step.functionEvent === 'return-assign');
+              if(!equal(locals?.map(variable => [variable.name, Number(variable.display)]), [['a',2],['b',5],['wa',7]]) ||
+                returned?.returnValue !== 7 || assigned?.target !== 's' || assigned.storedValue !== 7 ||
+                assigned.scopesAtStep.some(scope => scope.functionName === 'kasan')) fail('仮引数・局所変数・戻り値が違います');
+            }
+
+            const count = get('currentSteps.length');
+            if(enterFirstUiStep(doc) !== Boolean(example.loops)) fail('RESULTからのTRACE TABLE経路が違います');
+            for(let index = 0; index < count; index++){
+              if(!doc.querySelector('.step-top') || get('activeStep') !== index) fail('FLOWのSTEP順序が違います');
+              doc.getElementById('step-next').click();
+            }
+            if(output() !== example.output) fail('STEPからRESULTへ戻れません');
+          });
+        }
+        await record('関数実行後に既存SAMPLEへ切替・履歴復元', async fail => {
+          choose('all');
+          if(!idle() || get('functionAssistResult') || get('LiteTraceProjection.getCurrentTrace()')) fail('関数実行の状態が残りました');
+          await run();
+          if(output() !== '13 7 30 3\n' || doc.querySelector('.trace-quick-nav [data-trace-destination="trace"]')) fail('既存SAMPLEに前回のTRACEが混入しました');
+
+          const history = doc.getElementById('history-open');
+          history.click();
+          doc.querySelectorAll('.history-item-select')[1].click();
+          doc.querySelector('.history-restore').click();
+          if(editor.getValue() !== expectedCodes.functionBasic || !idle() || get('LiteTraceProjection.getCurrentTrace()')){
+            fail('履歴復元時のコードまたは再RUN待ち状態が違います');
+          }
+        });
         await record('scanfTwo 選択で古い入力とRESULTを消し1回目の入力待ち', async fail => {
           edit('999\n999'); choose('scanfTwo');
           if(input.value !== '' || !idle()) fail('以前の入力またはRESULTが残りました');
@@ -6073,6 +6149,31 @@
           if(!doc.querySelector('.editor-frame.is-light') || editor.getOption('inputStyle') !== 'textarea') fail('Lightまたは入力方式が変わりました');
           if(JSON.parse(ui.localStorage.getItem(keys[1])).version !== 1) fail('履歴schemaが変わりました');
         });
+        // 過去のv1履歴には、メニューから外した教材のコードも残ります。
+        const retiredHistory = [
+          {id:"add", code:"#include <stdio.h>\n\nint main(void){\n    int a = 10;\n    int b = 3;\n    int c = a + b;\n    printf(\"%d\\n\", c);\n    return 0;\n}", output:"13\n"},
+          {id:"sub", code:"#include <stdio.h>\n\nint main(void){\n    int a = 10;\n    int b = 3;\n    int c = a - b;\n    printf(\"%d\\n\", c);\n    return 0;\n}", output:"7\n"},
+          {id:"mul", code:"#include <stdio.h>\n\nint main(void){\n    int a = 10;\n    int b = 3;\n    int c = a * b;\n    printf(\"%d\\n\", c);\n    return 0;\n}", output:"30\n"},
+          {id:"div", code:"#include <stdio.h>\n\nint main(void){\n    int a = 7;\n    int b = 2;\n    int c = a / b;\n    printf(\"%d\\n\", c);\n    return 0;\n}", output:"3\n"},
+        ].map(entry => ({...entry, timestamp:"2026-12-08T00:00:00Z", kind:"result", variables:[], warnings:[]}));
+        ui.localStorage.setItem(keys[1], JSON.stringify({version:1, entries:retiredHistory}));
+        ui = await load();
+        const restoredDoc = ui.document;
+        const restoredSelect = restoredDoc.getElementById("sample-select");
+        for(const entry of retiredHistory){
+          await record(entry.id + " 選択肢の削除・過去の履歴から復元と再RUN", async fail => {
+            if(restoredSelect.querySelector('option[value="' + entry.id + '"]')) fail("削除済みのSAMPLEが残っています");
+            const before = ui.localStorage.getItem(keys[1]);
+            restoredDoc.getElementById("history-open").click();
+            [...restoredDoc.querySelectorAll(".history-item-select")].find(button => button.dataset.historyId === entry.id).click();
+            restoredDoc.querySelector(".history-restore").click();
+            if(ui.eval("editor.getValue()") !== entry.code || restoredSelect.value || ui.eval("hasCurrentResult()") ||
+              ui.localStorage.getItem(keys[1]) !== before) fail("履歴復元でコードや保存内容が変わったか、自動RUNしました");
+            restoredDoc.getElementById("visualize").click();
+            await waitForUiResult(ui);
+            if(ui.cVisualizerLiteResult.output !== entry.output) fail("復元後のRUN結果が違います");
+          });
+        }
       }catch(error){
         await record('初期化', fail => fail(String(error)));
       }finally{
@@ -8724,11 +8825,11 @@
         const sample=doc.getElementById('sample-select');
         record('未解除では配列SAMPLE非表示',!sample.querySelector('option[value="arrayBasic"]'));
         get("unlockedIds.add('samples'); persistUnlocks(); renderUnlockedSamples()");
-        record('旧解除schemaへ配列SAMPLEを末尾追加',sample.options[11].value==='arrayBasic'&&
-          sample.options[11].textContent==='配列の基本'&&get('loadUnlocks().has("samples")'));
+        record('旧解除schemaで配列SAMPLEの掲載位置を維持',sample.options[7].value==='arrayBasic'&&
+          sample.options[7].textContent==='配列の基本'&&get('loadUnlocks().has("samples")'));
         const initialResult=ui.cVisualizerLiteResult;
         sample.value='arrayBasic';sample.dispatchEvent(new ui.Event('change',{bubbles:true}));
-        const sampleCode='#include <stdio.h>\n\nint main(void){\n    int a[3] = {10, 20, 30};\n    a[1] = 50;\n    printf("%d\\n", a[1]);\n    return 0;\n}';
+        const sampleCode="#include <stdio.h>\n\n// 【配列の要素に値を代入し、取り出すプログラム】\n\nint main(void){\n    // 3つの整数を格納する配列を初期化する\n    int a[3] = {10, 20, 30};\n\n    // 添字1（2番目の要素）の値を変更する\n    a[1] = 50;\n\n    // 添字1の要素の値を表示する\n    printf(\"%d\\n\", a[1]);\n    return 0;\n}";
         record('配列SAMPLE全文一致・選択で自動RUNなし',cm.getValue()===sampleCode&&ui.cVisualizerLiteResult===initialResult&&get('historyEntries.length')===0);
         doc.getElementById('visualize').click();await waitForUiResult(ui);
         record('実RUNでSAMPLE出力50・最終配列',ui.cVisualizerLiteResult.output==='50\n'&&same(values('#flow-content'),['10','50','30']));
@@ -8948,7 +9049,7 @@
         doc.getElementById('secret-code-open').click();doc.getElementById('secret-code-input').value='getsample';
         doc.getElementById('secret-code-form').dispatchEvent(new ui.Event('submit',{bubbles:true,cancelable:true}));
         doc.getElementById('secret-code-dialog').close();ui.resetUnlockFeedback();
-        record('既存SECRET CODEで末尾に1種類だけ追加',select.lastElementChild.value==='arrayFor'&&select.lastElementChild.textContent==='配列とfor文'&&select.options.length===13);
+        record('既存SECRET CODEで配列とfor文の名称・掲載位置・一意性を維持',select.options[8]?.value==='arrayFor'&&select.options[8].textContent==='配列とfor文'&&select.querySelectorAll('option[value="arrayFor"]').length===1);
         const previous=ui.cVisualizerLiteResult;
         select.value='arrayFor';select.dispatchEvent(new ui.Event('change',{bubbles:true}));
         record('SAMPLE選択は自動RUNなし',previous===ui.cVisualizerLiteResult&&get('historyEntries.length')===0&&cm.getValue().includes('a[i] = i * 10;'));

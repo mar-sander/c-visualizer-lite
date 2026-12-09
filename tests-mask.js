@@ -25,7 +25,7 @@
   try{
     keys.forEach(k=>localStorage.removeItem(k));await load();
     record('U01 未解除DOMなし',!d.getElementById('editor-mask-toggle'));
-    await unlock('getsample');record('U02 SAMPLE独立',d.querySelector('option[value="add"]')&&!d.getElementById('editor-mask-toggle'));
+    await unlock('getsample');record('U02 SAMPLE独立',d.querySelector('option[value="all"]')&&!d.getElementById('editor-mask-toggle'));
     await unlock('getmask');const button=()=>d.getElementById('editor-mask-toggle');
     record('U03 Light直後・初期OFF',button().previousElementSibling.id==='editor-light-toggle'&&button().getAttribute('aria-pressed')==='false');
     await unlock('getmask');record('U04 重複なし',d.querySelectorAll('#editor-mask-toggle').length===1);
@@ -82,8 +82,8 @@
     record('M08 合成中は生成なし（合成イベント模擬）',state().length===n);
     cm.getWrapperElement().dispatchEvent(new ui.CompositionEvent('compositionend',{bubbles:true}));
     cm.setCursor(2,0);await pause();record('M08 カーソルのみ生成なし',state().length===n);
-    const sample=d.getElementById('sample-select');sample.value='add';sample.dispatchEvent(new ui.Event('change',{bubbles:true}));record('E05 SAMPLE全解除',state().length===0);
-    await load();record('E08 再読込OFF・全解除・解除だけ保持',button().getAttribute('aria-pressed')==='false'&&state().length===0&&d.querySelector('option[value="add"]'));
+    const sample=d.getElementById('sample-select');sample.value='all';sample.dispatchEvent(new ui.Event('change',{bubbles:true}));record('E05 SAMPLE全解除',state().length===0);
+    await load();record('E08 再読込OFF・全解除・解除だけ保持',button().getAttribute('aria-pressed')==='false'&&state().length===0&&d.querySelector('option[value="all"]'));
     localStorage.setItem(keys[0],'{broken');await load();record('U05 破損安全',!button()&&!!cm.getValue());
   }catch(e){record('例外 '+e.stack,false)}finally{
     frame.remove();keys.forEach((k,i)=>saved[i]===null?localStorage.removeItem(k):localStorage.setItem(k,saved[i]));

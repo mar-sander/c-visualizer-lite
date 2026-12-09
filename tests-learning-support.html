@@ -102,7 +102,7 @@
  record('L-TIPS6 '+code+' INVALIDで未解放',!$('secret-code-error').hidden&&d.querySelectorAll('.tips-menu-item').length===5);
  await new Promise(resolve=>{$('secret-code-dialog').addEventListener('close',resolve,{once:true});$('secret-code-dialog').close()});
  }
- await unlock('getsample','SAMPLE UNLOCKED');record('L-TIPS6 getsampleは動画を解放しない',d.querySelectorAll('.tips-menu-item').length===5&&[...$('sample-select').options].some(x=>x.value==='add'));
+ await unlock('getsample','SAMPLE UNLOCKED');record('L-TIPS6 getsampleは動画を解放しない',d.querySelectorAll('.tips-menu-item').length===5&&[...$('sample-select').options].some(x=>x.value==='all'));
  await unlock('getmask','MASK UNLOCKED');record('L-TIPS6 getmaskは動画を解放しない',d.querySelectorAll('.tips-menu-item').length===5&&ui.eval("unlockedIds.has('mask')"));
  const withoutUnlock=()=>{const state=JSON.parse(snapshot());delete state.storage[unlockKey];return JSON.stringify(state)};
  const beforeUnlock=withoutUnlock();await unlock('  getmovie  ','MOVIE UNLOCKED');
