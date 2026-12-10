@@ -1,0 +1,233 @@
+.guide-open {
+  display: grid;
+  width: 44px;
+  padding: 0;
+  place-items: center;
+  color: #fff;
+}
+
+.guide-open:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  border-color: var(--accent-yellow);
+  color: var(--accent-yellow);
+}
+
+.lite-guide {
+  box-sizing: border-box;
+  height: min(700px, calc(100dvh - 144px));
+}
+
+.guide-layout {
+  display: grid;
+  grid-template-columns: minmax(190px, 25%) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+
+.guide-nav {
+  display: grid;
+  align-content: start;
+  gap: 7px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+  border-right: 1px solid var(--line);
+}
+
+.guide-nav button,
+.guide-picker select,
+.guide-panel summary {
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--surface2);
+  color: var(--text);
+  font: inherit;
+}
+
+.guide-nav button {
+  min-height: 44px;
+  padding: 8px 12px;
+  text-align: left;
+}
+
+.guide-nav button:is(:hover, [aria-current="true"]),
+.guide-panel summary:hover {
+  border-color: var(--accent-yellow);
+}
+
+.guide-nav button[aria-current="true"] {
+  color: var(--accent-yellow);
+  box-shadow: inset 3px 0 var(--accent-yellow);
+  font-weight: 700;
+}
+
+.lite-guide :focus-visible,
+.guide-open:focus-visible {
+  outline: 2px solid var(--accent-yellow);
+  outline-offset: 2px;
+}
+
+.guide-picker {
+  display: none;
+}
+
+.guide-panel {
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 20px 24px 28px;
+  overflow-wrap: anywhere;
+  line-height: 1.75;
+}
+
+.guide-panel h3 {
+  margin: 0 0 1rem;
+  font-size: 1.25rem;
+}
+
+.guide-panel h4 {
+  margin: 1.5rem 0 .45rem;
+  font-size: 1rem;
+}
+
+.guide-panel p,
+.guide-panel ul,
+.guide-panel ol {
+  margin: 0 0 .8rem;
+}
+
+.guide-panel ul,
+.guide-panel ol {
+  padding-inline-start: 1.5rem;
+}
+
+.guide-panel pre,
+.guide-table-scroll {
+  max-width: 100%;
+  overflow: auto;
+  margin: 0 0 1rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.guide-panel pre {
+  padding: .75rem 1rem;
+  background: #101010;
+}
+
+.guide-panel code {
+  color: var(--accent-yellow);
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.guide-panel table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+}
+
+.guide-panel :is(th, td) {
+  padding: .35rem .8rem;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+}
+
+.guide-panel details {
+  margin: .6rem 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+
+.guide-panel summary {
+  padding: .55rem .8rem;
+  cursor: pointer;
+}
+
+.guide-syntax-example {
+  display: block;
+  margin-inline-start: 1rem;
+  font-size: .82rem;
+}
+
+.guide-syntax-body {
+  padding: .8rem;
+}
+
+.guide-panel figure {
+  margin: .8rem 0 1rem;
+}
+
+.guide-panel figure svg {
+  display: block;
+  width: min(100%, 400px);
+  height: auto;
+  color: var(--accent-yellow);
+}
+
+@media (max-width: 660px) {
+  .lite-guide {
+    height: min(700px, calc(100dvh - 24px));
+    max-height: calc(100dvh - 24px);
+  }
+
+  .guide-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .guide-nav {
+    display: none;
+  }
+
+  .guide-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--line);
+    font-size: .8rem;
+  }
+
+  .guide-picker select {
+    min-height: 44px;
+    padding: 6px 9px;
+    font-size: 1rem;
+  }
+
+  .guide-panel {
+    padding: 14px;
+  }
+}
+
+@media (max-height: 700px) {
+  .lite-guide {
+    height: calc(100dvh - 24px);
+  }
+}
+
+/* リリースノートにだけ適用します。 */
+.guide-panel .release-note {
+  padding: 1rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.guide-panel .release-note-date {
+  color: var(--accent-yellow);
+  font-size: .9rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.guide-panel .release-note-date span {
+  margin-inline-start: .35rem;
+  color: var(--text);
+  font-size: .8rem;
+  font-weight: 400;
+}
+
+.guide-panel .release-note h4 {
+  margin: .3rem 0 .45rem;
+}
+
+.guide-panel .release-note ul {
+  margin-bottom: 0;
+}

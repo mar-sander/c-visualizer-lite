@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="trace-ui.css">
   <link rel="stylesheet" href="tips.css">
+  <link rel="stylesheet" href="guide.css">
 </head>
 <body>
   <div class="app-shell">
@@ -18,6 +19,13 @@
         <div><strong>C CODE VISUALIZER -LITE-</strong><small><span class="header-update-mobile">Beta_Edition UP:2026.12.10</span><span class="header-update-desktop">Beta_Edition UP:2026.12.10 | <button type="button" id="header-clock" aria-label="現在時刻の強調" aria-pressed="false">--:--</button></span></small></div>
       </div>
       <div class="header-tools">
+        <button type="button" id="guide-open" class="history-open guide-open" title="ガイド"
+          aria-label="ガイド" aria-haspopup="dialog" aria-controls="guide-dialog" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+            stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 6C9.4 4.2 6.5 3.9 3 4.8v13.1c3.5-.9 6.4-.6 9 1.1 2.6-1.7 5.5-2 9-1.1V4.8c-3.5-.9-6.4-.6-9 1.2Zm0 0v13"/>
+          </svg>
+        </button>
         <button type="button" id="history-open" class="history-open" aria-haspopup="dialog" aria-controls="history-dialog">履歴</button>
         <label class="sample-picker" for="sample-select">
           <select id="sample-select" aria-label="サンプルコード">
@@ -121,6 +129,22 @@ int main(void){
       <section id="history-detail" class="history-detail" aria-label="選択した履歴の詳細"></section>
     </div>
   </dialog>
+  <dialog id="guide-dialog" class="challenge-history lite-guide" aria-labelledby="guide-title">
+    <div class="history-heading">
+      <h2 id="guide-title">ガイド</h2>
+      <button type="button" id="guide-close" class="history-close" aria-label="ガイドを閉じる" autofocus>×</button>
+    </div>
+    <div class="guide-layout">
+      <nav id="guide-nav" class="guide-nav" aria-label="ガイドの項目"></nav>
+      <label class="guide-picker">ガイドの項目
+        <select id="guide-select"></select>
+      </label>
+      <section id="guide-panel" class="guide-panel" aria-labelledby="guide-topic-title" tabindex="0">
+        <h3 id="guide-topic-title" tabindex="-1"></h3>
+        <div id="guide-content"></div>
+      </section>
+    </div>
+  </dialog>
   <dialog id="secret-code-dialog" class="secret-code-dialog" aria-labelledby="secret-code-title">
     <form id="secret-code-form" class="secret-code-form">
       <h2 id="secret-code-title">SECRET CODE</h2>
@@ -170,5 +194,7 @@ int main(void){
   <script src="workspace.js"></script>
   <script src="tips.js"></script>
   <script src="header-clock.js"></script>
+  <script src="guide-content.js"></script>
+  <script src="guide.js"></script>
 </body>
 </html>
