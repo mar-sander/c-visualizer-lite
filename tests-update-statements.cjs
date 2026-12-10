@@ -20,6 +20,22 @@ const triangle = [
 ].join('\n');
 const triangleOutput = '*****\n****\n***\n**\n*\n';
 const triangleVariables = [['i','16'],['j','0'],['count','0']];
+const compound = String.raw`#include <stdio.h>
+
+int main(void){
+    int i;
+    int sum = 0;
+
+    for(i = 1; i <= 5; i++){
+        if(i % 2 == 0){
+            sum += i;
+        }
+    }
+
+    printf("%d\n", sum);
+    return 0;
+}`;
+const compoundVariables = [['i','6'],['sum','6']];
 const stagedInput = main([
   'int n, i, count = 0;',
   'scanf("%d", &n);',
@@ -45,6 +61,108 @@ const finished = run => assert.equal(run.record.execution.state, 'completed');
 const loopRows = record => api.projectTrace(record,{table:'loops',columns:['main:i','main:j','main:count']}).data.rows;
 
 async function modelChecks(){
+  await check('L-UPDATE2 必須例の出力・最終値・条件・TRACEを通常代入と比較',()=>{
+    const run=engine.run({code:compound});
+    const simple=engine.run({code:compound.replace('sum += i;','sum = sum + i;')});
+    for(const result of [run,simple]){
+      finished(result);
+      assert.equal(result.product.output,'6\n');
+      assert.deepEqual(result.product.variables,compoundVariables);
+      const decisions=result.record.events.filter(event=>event.kind==='branch-condition');
+      assert.deepEqual(decisions.map(event=>event.decision.result),[false,true,false,true,false]);
+    }
+    assert.deepEqual(changes(run.record,'update','sum'),[[9,0,2],[9,2,6]]);
+    assert.deepEqual(changes(simple.record,'assign','sum'),[[9,0,2],[9,2,6]]);
+    const states = record => api.projectTrace(record,{table:'loops',columns:['main:i','main:sum']}).data.rows
+      .map(row=>[row.condition,row.bodyAfter?.['main:sum']?.value]);
+    assert.deepEqual(states(run.record),states(simple.record));
+    const steps=run.product.steps.filter(step=>step.lineNo===9);
+    assert.equal(steps.length,2);
+    assert.match(steps[0].text,/0 から 2.*右辺 i の値は 2.*演算結果は 2.*格納後は 2/);
+    assert.match(steps[1].text,/2 から 6.*右辺 i の値は 4.*演算結果は 6.*格納後は 6/);
+  });
+  await check('L-UPDATE2 main直下とif/else if/elseの選択された枝で += / -=',()=>{
+    const chain=[
+      'if(n==1){','    sum += d;',
+      '} else if(n==2){','    sum -= d;',
+      '} else {','    sum += sum;','}'
+    ].join('\n');
+    for(const [n,expected] of [[1,'10'],[2,'5'],[3,'18']]){
+      const run=regular('int sum=9,d=3,n='+n+';\nsum -= d;\nsum += n;\n'+chain);
+      finished(run);
+      assert.equal(value(run,'sum'),expected);
+      assert.equal(changes(run.record,'update','sum').length,3);
+    }
+    const nested=regular('int n=3,d=2;\nif(1){\n    if(1){\n        n -= d;\n    }\n}');
+    finished(nested);
+    assert.equal(value(nested,'n'),'1');
+  });
+  await check('L-UPDATE2 for・while本体と多重forの条件分岐で同じ単文を実行',()=>{
+    const run=regular([
+      'int i=0,j,d=2,sum=0;',
+      'while(i<2){','    i++;','    if(i==1){','        sum += d;',
+      '    } else {','        sum -= i;','    }','}',
+      'for(i=0;i<2;i++){','    for(j=0;j<3;j++){','        if(j==1){',
+      '            sum -= d;','        } else {','            sum += j;','        }','    }','}',
+      'printf("%d",sum);'
+    ].join('\n'));
+    finished(run);
+    assert.equal(run.product.output,'0');
+    assert.deepEqual(changes(run.record,'update','sum').map(write=>write[2]),[2,0,0,-2,0,0,-2,0]);
+    assert.deepEqual(run.record.events.filter(e=>e.kind==='update'&&e.writes.some(w=>w.name==='sum')).map(e=>e.path.length),
+      [1,1,2,2,2,2,2,2]);
+  });
+  await check('L-UPDATE2 型変換・自己参照・演算結果と格納値',()=>{
+    const run=regular([
+      "int x=3; double d=1.75; float f=16777216.0f, unit=1.0f; char c='A', bump=1;",
+      'if(1){','    x -= d;','    f += unit;','    d += d;','    c += bump;','}'
+    ].join('\n').replaceAll('; ', ';\n'));
+    finished(run);
+    assert.deepEqual(['x','f','d','c'].map(name=>value(run,name)),['1','16777216','3.5',"'B' (66)"]);
+    const step=run.product.steps.find(step=>step.text.includes('更新：x -= d'));
+    assert.match(step.text,/右辺 d の値は 1\.75.*演算結果は 1\.25（double型）.*格納後は 1（int型）/);
+  });
+  await check('L-UPDATE2 未宣言・未初期化・範囲外で書き込みを確定しない',()=>{
+    for(const [declaration,statement,target,expected] of [
+      ['int n=4;','n += missing;','n','4'],
+      ['int n=4,d;','n -= d;','n','4'],
+      ['int n,d=2;','n += d;','n','未初期化'],
+      ['int d=2;','missing += d;','d','2'],
+      ['int n=9007199254740991,d=1;','n += d;','n','9007199254740991']
+    ]){
+      const run=regular(declaration+'\nint i;\nfor(i=0;i<2;i++){\n    if(1){\n        '+statement+'\n    }\n}\nprintf("AFTER");');
+      assert.equal(run.product.executionStop.stopKind,'runtime-error');
+      assert.equal(run.product.output,'');
+      assert.equal(value(run,target),expected);
+      assert.equal(run.product.diagnostics[0].lineNo,7);
+      assert.equal(run.record.events.some(e=>['update','for-update'].includes(e.kind)),false);
+    }
+    const skipped=regular('int n=4,d;\nif(0){\n    n += d;\n} else {\n    n -= n;\n}');
+    finished(skipped);
+    assert.equal(value(skipped,'n'),'0');
+    assert.equal(changes(skipped.record,'update','n').length,1);
+  });
+  await check('L-UPDATE2 複合代入でも500回完走と501回目の手前で停止',()=>{
+    for(const max of [500,501]){
+      const run=regular('int n=0,d=1;\nwhile(n<'+max+'){\n    if(1){\n        n += d;\n    }\n}');
+      assert.equal(value(run,'n'),'500');
+      assert.equal(run.product.executionStop?.stopKind,max===501?'safety-limit':undefined);
+      assert.equal(changes(run.record,'update','n').length,500);
+    }
+  });
+  await check('L-UPDATE2 Function Assistのサブ関数内forの識別子右辺とスコープを維持',()=>{
+    const definition='int f(int n){\nint i, sum=0;\nfor(i=1;i<=n;i++){\n    sum += i;\n    sum -= n;\n}\nreturn sum;\n}';
+    const call='int n=3, sum=99, result;\nresult=f(n);\nprintf("%d %d",result,sum);';
+    const run=engine.run({code:program(definition,call),route:'function'});
+    assert.equal(run.product.status,'completed');
+    assert.equal(run.product.output,'-3 99');
+    const steps=run.product.steps.filter(step=>step.loopUpdate?.operandExpression==='i');
+    assert.deepEqual(steps.map(step=>step.loopUpdate.operand),[1,2,3]);
+    assert.ok(steps.every(step=>step.scopeId==='f#1'));
+    const rejected=engine.run({code:program(definition.replace('i++){','i+=n){'),call),route:'function'});
+    assert.equal(rejected.product.status,'error');
+    assert.equal(rejected.product.output,'');
+  });
   await check('逆三角形のRESULT・分岐・ループの全推移と通常代入対照',()=>{
     const actual=engine.run({code:triangle});
     const alternate=engine.run({code:triangle.replace('j--;','j = j - 1;')});
@@ -104,7 +222,7 @@ async function modelChecks(){
     assert.equal(run.product.diagnostics.length,0);
     assert.equal(run.record.events.filter(e=>e.kind==='update').length,1);
   });
-  for(const statement of ['i += d;','i += d + 1;','i *= 2;','i /= 2;','i %= 2;','i = d++;','i += ;','a[0]++;','(*p)++;']){
+  for(const statement of ['i -= d * 2;','i += d + 1;','i *= 2;','i /= 2;','i %= 2;','i = d++;','i += ;','a[0]++;','(*p)++;']){
     await check('未選択枝の対象外構文を事前拒否 '+statement,()=>{
       const run=regular('int i=9,d=2;\nfor(i=0;i<0;i++){\n    if(0){\n        '+statement+'\n    }\n}\nprintf("AFTER");');
       assert.equal(value(run,'i'),'9');
@@ -216,6 +334,37 @@ async function browserChecks(){
   const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   const browser = await chromium.launch({channel:process.env.BROWSER_CHANNEL||'chrome',headless:true});
   try {
+    for(const width of [390,1280]){
+      await check('L-UPDATE2 Chrome RESULT・TRACE・STEP・実行ハイライト '+width,async()=>{
+        const context=await browser.newContext({viewport:{width,height:900},reducedMotion:'reduce'});
+        const page=await context.newPage();
+        page.setDefaultTimeout(8000);
+        try {
+          await page.goto(url);
+          await runPage(page,compound);
+          assert.equal(await page.locator('.result-value').textContent(),'6\n');
+          assert.deepEqual(await page.evaluate(()=>cVisualizerLiteResult.variables),compoundVariables);
+          await page.locator('.result-flow-button').click();
+          const table=page.locator('.trace-notebook tbody tr');
+          assert.equal(await table.count(),6);
+          assert.equal(await table.last().getAttribute('data-result'),'no');
+          assert.deepEqual(await page.locator('.trace-exit dd').allTextContents(),['6','6']);
+          await page.locator('.trace-quick-nav').getByRole('button',{name:/^STEP /}).click();
+          const indices=await page.evaluate(()=>currentSteps.flatMap((step,index)=>step.lineNo===9?[index]:[]));
+          assert.equal(indices.length,2);
+          const show=index=>page.locator('#step-slider').evaluate((slider,value)=>{
+            slider.value=String(value+1);slider.dispatchEvent(new Event('input',{bubbles:true}));
+          },index);
+          for(const [index,sum] of [[indices[0],'2'],[indices[1],'6'],[indices[0],'2']]){
+            await show(index);
+            assert.match(await page.locator('.step-code').textContent(),/sum \+= i;/);
+            assert.match(await page.locator('.flow-detail').first().textContent(),new RegExp('格納後は '+sum));
+            assert.match(await page.evaluate(()=>editor.lineInfo(8).bgClass),/CodeMirror-execution-line/);
+            assert.equal(await page.evaluate(()=>currentSteps[activeStep].variablesAtStep.find(v=>v[0]==='sum')[1]),sum);
+          }
+        } finally { await context.close(); }
+      });
+    }
     for(const width of [390,900,1440]){
       await check('Chrome RUN／TRACE TABLE／STEP 往復 '+width,async()=>{
         const context=await browser.newContext({viewport:{width,height:900},reducedMotion:'reduce'});

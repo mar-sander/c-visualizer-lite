@@ -7897,8 +7897,8 @@
     }
   },
   {
-    "name": "L-WHILE1 P2 範囲保護 if内",
-    "code": "#include <stdio.h>\nint main(void){\nint i=0,step=1;\nwhile(i<1){\nif(i<2){\ni += step;\n}\ni++;\n}\nprintf(\"WRONG\");\nreturn 0;\n}",
+    "name": "L-WHILE1 P2 範囲保護 if内の式右辺",
+    "code": "#include <stdio.h>\nint main(void){\nint i=0,step=1;\nwhile(i<1){\nif(i<2){\ni += step + 1;\n}\ni++;\n}\nprintf(\"WRONG\");\nreturn 0;\n}",
     "expect": {
       "warningMin": 1,
       "outputExcludes": [
@@ -7910,8 +7910,8 @@
     }
   },
   {
-    "name": "L-WHILE1 P2 範囲保護 else-if内",
-    "code": "#include <stdio.h>\nint main(void){\nint i=0,step=1;\nwhile(i<1){\nif(i>2){\ni=1;\n}else if(i<2){\ni += step;\n}\ni++;\n}\nprintf(\"WRONG\");\nreturn 0;\n}",
+    "name": "L-WHILE1 P2 範囲保護 else-if内の式右辺",
+    "code": "#include <stdio.h>\nint main(void){\nint i=0,step=1;\nwhile(i<1){\nif(i>2){\ni=1;\n}else if(i<2){\ni += step + 1;\n}\ni++;\n}\nprintf(\"WRONG\");\nreturn 0;\n}",
     "expect": {
       "warningMin": 1,
       "outputExcludes": [
@@ -8012,8 +8012,8 @@
     }
   },
   {
-    "name": "L-WHILE1 P2 範囲保護 main複合更新",
-    "code": "#include <stdio.h>\nint main(void){\nint i=0,step=1;\ni += step;\nprintf(\"%d\",i);\nreturn 0;\n}",
+    "name": "L-WHILE1 P2 範囲保護 main複合更新の式右辺",
+    "code": "#include <stdio.h>\nint main(void){\nint i=0,step=1;\ni += step + 1;\nprintf(\"%d\",i);\nreturn 0;\n}",
     "expect": {
       "warningMin": 1,
       "variables": [

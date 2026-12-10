@@ -76,7 +76,7 @@
       ['本文のセミコロン不足','@error i=1','未対応'],
       ['returnのセミコロン不足','@error return 0','未対応'],
       ['入れ子ifのscanf','if(i==0){\n@error scanf("%d",&i);\n}','scanf'],
-      ['入れ子ifの更新の識別子右辺','if(i==0){\n@error i += i;\n}','更新'],
+      ['入れ子ifの更新の演算式右辺','if(i==0){\n@error i += i + 1;\n}','更新'],
       ['printfの形','@error printf("ok",);','printf']
     ]) add(loop+'内 '+label,wrap(body),text,opts);
     add(loop+'の実行時条件', 'int i=0;\n@error '+header.replace('i<1','missing<1')+'\nprintf("WRONG");\n}', '宣言');
