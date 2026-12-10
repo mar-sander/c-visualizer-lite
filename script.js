@@ -642,7 +642,7 @@ function parseMultipleScalarDeclaration(text){
 }
 
 // ++ / -- / += / -= を、for専用ではない共通の変数更新として読み取ります。
-function parseVariableUpdate(text, requiresSemicolon, allowIdentifierOperand = false){
+function parseVariableUpdate(text, requiresSemicolon, allowIdentifierOperand = true){
   const trimmed = String(text).trim();
   const hasSemicolon = trimmed.endsWith(';');
   if(requiresSemicolon !== hasSemicolon) return null;
@@ -848,7 +848,7 @@ function parseForHeader(structuralCode, {clauseRanges = false, allowIdentifierUp
 
 // FAのfor本体では既存スカラーへの単独更新または算術代入を扱います。
 function parseFunctionForStatement(text){
-  const update = parseVariableUpdate(text,true,true);
+  const update = parseVariableUpdate(text,true);
   if(update) return {kind:'update',name:update.name,update};
   const match = /^([A-Za-z_]\w*)\s*=\s*([\s\S]+);$/.exec(text);
   return match ? {kind:'assign',name:match[1],expr:match[2].trim()} : null;
@@ -2361,17 +2361,20 @@ function visualizeCodeUnchecked(trace = null){
     setScalarValue(name, after);
     const beforeDisplay = displayScalarValue(before, type);
     const afterDisplay = displayScalarValue(after, type);
-    const {operand,operands,delta} = converted;
+    const {operand,operands,delta,computed} = converted;
     const direction = delta >= 0 ? '増やし' : '減らし';
     const conversionText = !Object.is(operands.leftValue, before) || !Object.is(operands.rightValue, operand.value)
       ? `演算前に両辺を${operands.type}型へ変換し、${displayScalarValue(operands.leftValue, operands.type)} と ${displayScalarValue(operands.rightValue, operands.type)} で計算しました。` : '';
+    const operandText = /^[A-Za-z_]\w*$/.test(update.operandExpression || '')
+      ? `右辺 ${update.operandExpression} の値は ${displayScalarValue(operand.value, operand.type)}。演算結果は ${displayScalarValue(computed, operands.type)}（${operands.type}型）、格納後は ${afterDisplay}（${type}型）です。` : '';
     addAnalysis(
       analysis,
       lineNo,
-      `${analysisPrefix}<code>${escapeHtml(update.source)}</code> により、変数 <code>${name}</code> を <code>${Math.abs(delta)}</code> ${direction}、<code>${escapeHtml(beforeDisplay)}</code> から <code>${escapeHtml(afterDisplay)}</code> に更新しました。${conversionText}`
+      `${analysisPrefix}<code>${escapeHtml(update.source)}</code> により、変数 <code>${name}</code> を <code>${Math.abs(delta)}</code> ${direction}、<code>${escapeHtml(beforeDisplay)}</code> から <code>${escapeHtml(afterDisplay)}</code> に更新しました。${conversionText}${escapeHtml(operandText)}`
     );
     trace?.update(contextLabel);
-    addStep(lineNo, `${stepPrefix}${name} の中身を ${escapeHtml(beforeDisplay)} から ${escapeHtml(afterDisplay)} に変えました。更新：${escapeHtml(update.source)}${conversionText ? `<br>${escapeHtml(conversionText)}` : ''}`);
+    const details = [conversionText, operandText].filter(Boolean).map(escapeHtml).join('<br>');
+    addStep(lineNo, `${stepPrefix}${name} の中身を ${escapeHtml(beforeDisplay)} から ${escapeHtml(afterDisplay)} に変えました。更新：${escapeHtml(update.source)}${details ? `<br>${details}` : ''}`);
     return { ok:true, value:after };
   }
 
@@ -2770,7 +2773,7 @@ function visualizeCodeUnchecked(trace = null){
       return;
     }
 
-    const variableUpdate = parseVariableUpdate(trimmed, true, insideLoop && !insideIf);
+    const variableUpdate = parseVariableUpdate(trimmed, true);
     if(insideIf && !variableUpdate && !/^(?:int|float|double|char)\s+/.test(trimmed) &&
        !/^[A-Za-z_]\w*\s*=/.test(trimmed) && !/^printf\s*\(/.test(trimmed) &&
        !/^return\s+0\s*;$/.test(trimmed)){
@@ -3203,7 +3206,7 @@ function visualizeCodeUnchecked(trace = null){
     }
     if(parseVariableUpdate(structuralCode, true)) return { ok:true };
     if(/\+=|-=|\+\+|--/.test(structuralCode)){
-      return unsupported('分岐内の更新文の形式を確認', '分岐内では単独のスカラー更新文と数値リテラルによる加減算代入を使用できます。if文全体は実行しません。');
+      return unsupported('分岐内の更新文の形式を確認', '分岐内では単独の ++ / -- と、数値リテラルまたは変数を右辺とする += / -= を使用できます。if文全体は実行しません。');
     }
     const printfMatch = matchSimplePrintfStatement(trimmed);
     if(printfMatch && !parsePrintfFormat(printfMatch[1]).ok){
@@ -4201,7 +4204,7 @@ function visualizeCodeUnchecked(trace = null){
       if(/\+=|-=|\+\+|--/.test(structuralBodyCode)){
         return invalid(
           'if分岐内の更新文の形式を確認',
-          '分岐内では単独のスカラー更新文と数値リテラルによる加減算代入を使用できます。while文全体を実行しません。'
+          '分岐内では単独の ++ / -- と、数値リテラルまたは変数を右辺とする += / -= を使用できます。while文全体を実行しません。'
         );
       }
 
@@ -4283,7 +4286,7 @@ function visualizeCodeUnchecked(trace = null){
         return failure('while文の本体内に、現在のVisualizerでは実行できないブロック構造があります。while文全体を実行しません。', 'while文内のブロックは未対応', index);
       }
 
-      const variableUpdate = parseVariableUpdate(structuralBodyCode, true, true);
+      const variableUpdate = parseVariableUpdate(structuralBodyCode, true);
       if(/\+\+|--/.test(structuralBodyCode) && variableUpdate === null){
         return failure('while文の本体に、式中で副作用を利用する++ / --があります。現在は単独更新文だけに対応しているため、while文全体を実行しません。', '式中の++・--は未対応', index);
       }
@@ -4699,7 +4702,7 @@ function visualizeCodeUnchecked(trace = null){
       if(/\+=|-=|\+\+|--/.test(structuralBodyCode)){
         return invalid(
           'if分岐内の更新文の形式を確認',
-          '分岐内では単独のスカラー更新文と数値リテラルによる加減算代入を使用できます。for文全体を実行しません。'
+          '分岐内では単独の ++ / -- と、数値リテラルまたは変数を右辺とする += / -= を使用できます。for文全体を実行しません。'
         );
       }
 
@@ -4806,7 +4809,7 @@ function visualizeCodeUnchecked(trace = null){
         return failure(arrayStatement.message, arrayStatement.title, index);
       }
 
-      const variableUpdate = parseVariableUpdate(structuralBodyCode, true, true);
+      const variableUpdate = parseVariableUpdate(structuralBodyCode, true);
       if(/\+\+|--/.test(structuralBodyCode) && variableUpdate === null){
         return failure('for文の本体に、式中で副作用を利用する++ / --があります。現在のVisualizerでは単独更新文だけに対応しているため、for文全体を実行しません。', '式中の++・--は未対応', index);
       }
