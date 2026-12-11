@@ -186,7 +186,6 @@ for(const [name,body,code] of [
 }
 for(const [name,body] of [
   ['while','while(n){n--;} return n;'],
-  ['do-while','do {n--;} while(n); return n;'],
   ['入れ子for',countLoop('i++','i<n','for(i=0;i<n;i++){}')],
   ['本体break',countLoop('i++','i<n','break;')],
   ['本体continue',countLoop('i++','i<n','continue;')],
@@ -196,7 +195,6 @@ for(const [name,body] of [
   ['本体宣言',countLoop('i++','i<n','int a=0;')],
   ['配列',countLoop('i++','i<n','a[0]=1;')],
   ['printf',countLoop('i++','i<n','printf("%d",i);')],
-  ['scanf',countLoop('i++','i<n','scanf("%d",&i);')],
   ['別関数呼出',countLoop('i++','i<n','sum=missing(i);')],
   ['再帰',countLoop('i++','i<n','sum=visit(i);')],
   ['波括弧なし','int i,sum=0; for(i=0;i<n;i++)sum++; return sum;'],

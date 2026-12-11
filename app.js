@@ -389,6 +389,20 @@ int main(void){
     printf("\n");
     return 0;
 }`,
+  doWhileInput:String.raw`#include <stdio.h>
+
+int main(void){
+    int n;
+    do{
+        printf("0以外の整数：");
+        scanf("%d", &n);
+    }while(n == 0);
+
+    // キャストする位置で、割り算の型が変わります。
+    printf("先に変換：%f\n", (float)n / 2);
+    printf("後で変換：%f\n", (float)(n / 2));
+    return 0;
+}`,
   whileBasic:String.raw`#include <stdio.h>
 
 // 【1から5までの整数を順番に表示するプログラム】
@@ -462,6 +476,7 @@ const UNLOCKED_OPTIONS = {
     ['ifElse', 'if〜else文'], ['scanfIf', '入力して条件判定'], ['arrayBasic', '配列の基本'],
     ['arrayFor', '配列とfor文'],
     ['forBasic', 'for文の基本'], ['whileBasic', 'while文の基本'],
+    ['doWhileInput', 'do-whileと繰り返し入力'],
     ['nestedFor', '二重ループの基本'], ['functionBasic', 'サブ関数の基本']
   ]
 };
@@ -2161,10 +2176,10 @@ function showResultPage(allowPrevious = false){
   traceView=tracePrecedesStep=null;
   activeStep = -1;
   showExecutionLine(null);
-  const display = !functionAssistResult && normalResultDisplay;
+  const display = functionAssistResult ? functionResultDisplay(functionAssistResult) : normalResultDisplay;
   if(display) renderExecutionOutput($('summary-output'), finalState.output,
     display.segments?.some(segment => segment.kind === 'input') ? display.segments : null);
-  const result = createResultState(finalState, finalState.displayOutput, display?.segments);
+  const result = createResultState(finalState, display?.text ?? finalState.displayOutput, display?.segments);
   const resultValue = result.querySelector('.result-value');
   if(finalState.learningHints?.missingReturnZero){
     const hint = element('aside', 'result-learning-hint');
@@ -2379,7 +2394,7 @@ const canContinueFunctionInput = function(attempt){
 const isReusableFunctionResult = function(attempt, result){
   return attempt.route === 'P2' && attempt.consumed && attempt.approved &&
     result.ok === true && result.status === 'completed' && !result.diagnostics.length &&
-    result.steps.some(step => step.functionName === 'main' && step.functionEvent === 'scanf' && step.scanfInput?.targetType === 'int') &&
+    result.steps.some(step => step.functionEvent === 'scanf') &&
     result.steps.some(step => step.functionName === 'main' && step.functionEvent === 'call' &&
       step.calleeName && step.calleeName !== 'main' && result.steps.some(returned =>
         returned.functionEvent === 'return-assign' && returned.functionName === 'main' &&
@@ -2438,14 +2453,24 @@ function appendPartialFunctionTrace(host,attempt,result){
   });
 }
 
+function functionResultDisplay(result,through = result.steps.length){
+  // Preserve the existing straight-line Function Assist display.
+  if(!result.steps.some(step=>step.scanfInput && (step.functionName!=='main' || step.controlledInput))) return null;
+  const steps=result.steps.slice(0,through);
+  const output=steps.at(-1)?.outputAtStep ?? '';
+  const segments=buildResultSegments({output,steps});
+  return {segments,text:segments.map(segment=>segment.text).join('')};
+}
+
 const showFunctionInputWaiting = function(result, attempt){
   const adapted = adaptFunctionAssistResult(result), request = result.inputRequest;
-  const card = createResultState(adapted, result.output);
+  const display = functionResultDisplay(result);
+  const card = createResultState(adapted, display?.text ?? result.output, display?.segments, true);
   card.classList.add('function-input-waiting');
   const box = element('div', 'waiting-state');
   box.setAttribute('role', 'status');
   box.append(element('h3', '', 'WAITING FOR INPUT'),
-    element('p', '', `${request.ordinal}個目の整数を待っています。入力欄を改行で区切り、INPUTを押してください。`),
+    element('p', '', `${request.ordinal}個目の入力を待っています。入力欄を改行で区切り、INPUTを押してください。`),
     element('small', '', `${request.lineNo}行目 · ${request.specifier} · ${request.target}`));
   const cancel = element('button', 'function-assist-cancel function-input-cancel', 'キャンセル');
   cancel.type = 'button';
@@ -2648,15 +2673,26 @@ function describeFunctionLoopStep(step, previous){
   const typeName={int:'整数型',double:'実数型',float:'実数型',char:'文字型'};
   const fmt=displayScalarValue;
   switch(step.functionEvent){
-    case 'loop-enter': return 'for文に入り、初期化へ進みます。';
+    case 'loop-enter': return step.loop.kind==='do-while' ? 'doブロックに入ります。条件は本体の後で判定します。'
+      : step.loop.kind==='while' ? 'while文に入り、条件を判定します。' : 'for文に入り、初期化へ進みます。';
+    case 'body-enter': return `${iteration}回目の本体を実行します。`;
+    case 'body-end': return '本体の実行が完了したので、後判定へ進みます。';
     case 'for-init': return `初期化　${step.target} に ${after} を格納します。`;
     case 'loop-condition': {
       const d=step.loopDecision,c=d.comparison;
       const value=c ? `${c.leftDisplay} ${c.operator} ${c.rightDisplay}` : fmt(d.evaluated.value,d.evaluated.type);
       const next=d.next==='body'?'本体に入ります。':d.next==='limit'?'反復上限に達したため、本体には入りません。':'本体に入らず、ループを抜けます。';
+      if(step.loop.kind==='do-while'){
+        const action=d.next==='body'?'doブロックへ戻ります。':d.next==='limit'?'安全上限で停止します。':'ループを終了します。';
+        return `${iteration}回目の後判定　${d.expression} → ${value} → ${d.result?'YES':'NO'}。 ${action}`;
+      }
       return `${iteration}回目の判定　${d.expression} → ${value} → ${d.result?'YES':'NO'}。 ${next}`;
     }
-    case 'loop-exit': return `条件が成立しなかったため、${control} = ${snapshot(step,control)?.display} の時点でループを終了します。`;
+    case 'loop-exit':
+      if(step.loopReason==='break') return 'breakでこのループを抜けます。';
+      if(step.loopReason==='return') return 'returnでこのループを抜けます。';
+      if(step.loop.kind && step.loop.kind!=='for') return '条件が成立しなかったため、ループを終了します。';
+      return `条件が成立しなかったため、${control} = ${snapshot(step,control)?.display} の時点でループを終了します。`;
     case 'assign': return `本体（${iteration}回目）　${step.target}：${before} → ${after}。`;
     case 'for-update':
     case 'update': {
@@ -2692,13 +2728,13 @@ const renderFunctionAssistStep = function(step){
     'return-assign':`mainに復帰し、戻り値を ${step.target || '変数'} に保存します。`,
     printf:'標準出力に表示します。', 'program-end':'mainの処理を終了します。',
     scanf:`入力された整数 ${step.scanfInput?.inputDisplay || ''} を ${step.scanfInput?.target || ''} に保存します。`,
-    'input-wait':'次の整数の入力を待っています。',
+    'input-wait':'次の入力を待っています。',
     'branch-decision':step.branchDecision
-      ? `${step.branchDecision.condition} は${step.branchDecision.conditionMet ? '真' : '偽'}です。${step.branchDecision.selectedBranch === 'if' ? 'if側' : 'else側'}のreturnへ進みます。` : ''
+      ? `${step.branchDecision.condition} は${step.branchDecision.conditionMet ? '真' : '偽'}です。${step.branchDecision.selectedBranch === 'if' ? 'if側' : 'else側'}${step.branchDecision.block?'へ進みます。':'のreturnへ進みます。'}` : ''
   };
   const description = element('p');
   if(step.functionEvent === 'scanf' && step.scanfInput){
-    description.append(document.createTextNode('入力された整数 '),
+    description.append(document.createTextNode(step.scanfInput.targetType==='int'?'入力された整数 ':'入力された値 '),
       createInputNotation(step.scanfInput.inputDisplay),
       document.createTextNode(' を ' + step.scanfInput.target + ' に保存します。'));
   }else description.textContent = describeFunctionLoopStep(step,currentSteps[activeStep-1]) || descriptions[step.functionEvent] || '処理を確認します。';
@@ -2765,7 +2801,8 @@ const renderFunctionAssistStep = function(step){
   $('step-slider').value = String(activeStep + 1);
   $('step-slider').setAttribute('aria-valuetext', `STEP ${activeStep + 1} / ${currentSteps.length}`);
   outputCard.hidden = false;
-  setOutput(step.outputAtStep);
+  const display = functionResultDisplay(functionAssistResult,activeStep+1);
+  setOutput(step.outputAtStep,display?.segments);
   $('feedback').textContent = '';
 };
 
@@ -2982,7 +3019,7 @@ $('sample-select').addEventListener('change', event => {
   const code = typeof sample === 'string' ? sample :
     ['#include <stdio.h>', '', 'int main(void){', ...sample.map(line => line ? `    ${line}` : ''), '    return 0;', '}'].join('\n');
   // 入力教材は毎回、最初のscanfで待機する状態から始めます。
-  if(id === 'scanfTwo' || id === 'scanfIf'){
+  if(id === 'scanfTwo' || id === 'scanfIf' || id === 'doWhileInput'){
     scanfInput.value = '';
   }
   editor.setValue(code);

@@ -175,7 +175,7 @@ const negatives=[
   ['return-range',functionBody('int f(double x){return x;}','int y=7;\ny=f(9007199254740992.0);\nprintf("WRONG");'),
     'RETURN_VALUE','runtime','error','P  \n'],
   ['missing-call',body('int x;\nx=missing(1);\nprintf("WRONG");'),'UNKNOWN_FUNCTION_CALL','preflight','error',''],
-  ['main-branch',body('if(1){return 0;}else{return 0;}'),'BRANCH_CONTEXT','validation','error',''],
+  ['main-branch-without-braces',body('if(1)return 0;'),'BLOCK_FORM','validation','error',''],
   ['input-admission',main('int x;\nscanf("%d",&x);'),'INPUT_LIMIT','validation','safety-stop','',' '.repeat(60001)],
   ['source-admission',' '.repeat(60001),'SOURCE_LIMIT','validation','safety-stop',''],
   ['frame-limit',main('int '+Array.from({length:129},(_,i)=>'n'+i).join(',')+';'),'VARIABLE_LIMIT','runtime','safety-stop','']

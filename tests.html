@@ -874,28 +874,28 @@
         expect:{ output:'出力はまだありません。', warningMin:1, hintsInclude:['printfの%%は未対応'], hintsExclude:['scanfの入力値'] }
       },
       {
-        name:'分岐内scanf・選択側でも外側if全体を実行しない',
+        name:'分岐内scanf・選択側で値を読み取る',
         code:`#include <stdio.h>\n\nint main(void){\n    int value = 1;\n    if(1){\n        value = 2;\n        scanf("%d", &value);\n        printf("WRONG\\n");\n    }\n    printf("AFTER:%d\\n", value);\n    return 0;\n}`,
         input:'9',
-        expect:{ output:'AFTER:1', outputExcludes:['WRONG'], variables:['value = 1'], warningMin:1, hintsInclude:['分岐内のscanfは未対応'], executedExcludes:['value = 2;', 'scanf("%d"', 'printf("WRONG'] }
+        expect:{ output:"WRONG\nAFTER:9", variables:["value = 9"], warningMax:0, stepsInclude:["入力値 9"] }
       },
       {
-        name:'分岐内scanf・未選択else側でも外側if全体を実行しない',
+        name:'分岐内scanf・未選択else側の入力は消費しない',
         code:`#include <stdio.h>\n\nint main(void){\n    int value = 1;\n    if(1){\n        value = 2;\n        printf("SELECTED\\n");\n    }else{\n        scanf("%d", &value);\n    }\n    printf("AFTER:%d\\n", value);\n    return 0;\n}`,
         input:'9',
-        expect:{ output:'AFTER:1', outputExcludes:['SELECTED'], variables:['value = 1'], warningMin:1, hintsInclude:['分岐内のscanfは未対応'], executedExcludes:['value = 2;', 'printf("SELECTED', 'scanf("%d"'] }
+        expect:{ output:"SELECTED\nAFTER:2", variables:["value = 2"], warningMax:0, executedExcludes:['scanf("%d"'] }
       },
       {
         name:'分岐内scanfを飛ばした後のmain直下scanfが先頭入力を使用',
         code:`#include <stdio.h>\n\nint main(void){\n    int value = 0;\n    if(0){\n        scanf("%d", &value);\n    }\n    scanf("%d", &value);\n    printf("%d\\n", value);\n    return 0;\n}`,
         input:'7',
-        expect:{ output:'7', variables:['value = 7'], warningMin:1, hintsInclude:['分岐内のscanfは未対応'], stepsInclude:['入力値 7'] }
+        expect:{ output:"7", variables:["value = 7"], warningMax:0, stepsInclude:["入力値 7"] }
       },
       {
-        name:'入れ子分岐内scanfでも外側if全体を実行しない',
+        name:'入れ子分岐内scanfまで到達して入力',
         code:`#include <stdio.h>\n\nint main(void){\n    int value = 1;\n    if(1){\n        value = 2;\n        if(1){\n            scanf("%d", &value);\n        }\n    }\n    printf("%d\\n", value);\n    return 0;\n}`,
         input:'9',
-        expect:{ output:'1', variables:['value = 1'], warningMin:1, hintsInclude:['分岐内のscanfは未対応'], executedExcludes:['value = 2;', 'scanf("%d"'] }
+        expect:{ output:"9", variables:["value = 9"], warningMax:0, stepsInclude:["入力値 9"] }
       },
       {
         name:'resetCodeでscanf入力欄も初期化',
@@ -1014,7 +1014,7 @@
       {
         name:'対応if内のdo while文を安全に停止',
         code:`#include <stdio.h>\n\nint main(void){\n    if(1){\n        do\n            printf("WRONG-IF-DO\\n");\n        while(0);\n    }\n    printf("AFTER-IF-DO\\n");\n    return 0;\n}`,
-        expect:{ output:'AFTER-IF-DO', outputExcludes:['WRONG-IF-DO'], warningMin:1, hintsInclude:['入れ子のブロックは未対応'], executedExcludes:['printf("WRONG-IF-DO'] }
+        expect:{ output:'AFTER-IF-DO', outputExcludes:['WRONG-IF-DO'], warningMin:1, hintsInclude:['ループの記述を確認'], executedExcludes:['printf("WRONG-IF-DO'] }
       },
       {
         name:'未対応制御構文の見出しでも複数文を警告',
@@ -1464,10 +1464,10 @@
         expect:{ output:'AFTER', outputExcludes:['WRONG-IF-FOR'], variables:['i = 9'], warningMin:1, hintsInclude:['入れ子のブロックは未対応'], executedExcludes:['printf("WRONG-IF-FOR'] }
       },
       {
-        name:'Stage1 子for内scanfは最外側初期化前に拒否',
+        name:'子for内scanfで1個入力',
         input:'7',
         code:makeMainCode(`    int i = 9;\n    int j = 8;\n    int value;\n    for(i = 0; i < 1; i++){\n        for(j = 0; j < 1; j++){\n            scanf("%d", &value);\n        }\n    }\n    return 0;`),
-        expect:{ output:'出力はまだありません。', variables:['i = 9', 'j = 8', 'value = 未初期化'], warningMin:1, hintsInclude:['for文内のscanfは未対応'], scanfInputValue:'7', stepCounts:{ 'for文の初期化':0 } }
+        expect:{ variables:["i = 1","j = 1","value = 7"], warningMax:0, stepsInclude:["入力値 7"] }
       },
       {
         name:'Stage1 子for内変数宣言は最外側初期化前に拒否',
@@ -1952,10 +1952,10 @@
         }
       },
       {
-        name:'for本体のscanfを事前検証して入力を消費しない',
+        name:'for本体の2回目のscanfで追加の入力を待つ',
         input:'7',
         code:makeMainCode(`    int n;\n    int i = 9;\n    for(i = 0; i < 2; i++){\n        scanf("%d", &n);\n    }\n    scanf("%d", &n);\n    printf("WRONG-AFTER-FOR-SCANF");\n    return 0;`),
-        expect:{ output:'出力はまだありません。', outputExcludes:['WRONG-AFTER-FOR-SCANF'], variables:['n = 未初期化', 'i = 9'], warningMin:1, hintsInclude:['for文内のscanfは未対応'], stepCounts:{ 'for文の初期化':0 }, executedExcludes:['scanf("%d", &n);', 'printf("WRONG-AFTER-FOR-SCANF'] }
+        expect:{ outputExcludes:["WRONG-AFTER-FOR-SCANF"], variables:["n = 7","i = 1"], warningMax:0, waiting:{specifier:"%d",target:"n",expectedType:"int",ordinal:2} }
       },
       {
         name:'for本体の変数宣言を事前検証',
@@ -2359,10 +2359,10 @@
         expect:{ output:'出力はまだありません。', outputExcludes:['WRONG'], variables:['i = 7'], variablesExclude:['value ='], warningMin:1, hintsInclude:['if分岐内の変数宣言は未対応'], stepCounts:{ 'for文の初期化':0 } }
       },
       {
-        name:'Stage3 for内if分岐のscanfを事前拒否して入力を消費しない',
+        name:'for内if分岐のscanfで1個入力',
         input:'23',
         code:makeMainCode(`    int i = 7;\n    int value;\n    for(i = 0; i < 1; i++){\n        if(1){\n            scanf("%d", &value);\n        }\n    }\n    printf("WRONG");\n    return 0;`),
-        expect:{ output:'出力はまだありません。', outputExcludes:['WRONG'], variables:['i = 7', 'value = 未初期化'], warningMin:1, hintsInclude:['分岐内のscanfは未対応'], scanfInputValue:'23', stepCounts:{ 'for文の初期化':0 } }
+        expect:{ output:"WRONG", variables:["i = 1","value = 23"], warningMax:0, stepsInclude:["入力値 23"] }
       },
       {
         name:'Stage3 for内if分岐の入れ子forを事前拒否',
@@ -2737,10 +2737,10 @@
         expect:{ output:'AFTER', variables:['i = 10'], warningMax:0, stepsInclude:['【最初の条件判定／終了判定】', '【while終了】'], stepCounts:{ 'i == 0を判定':0 }, executedExcludes:['i = i + 1;'] }
       },
       {
-        name:'Stage1A 0反復while内scanfを拒否して入力を消費しない',
+        name:'0反復while内scanfは入力を消費しない',
         input:'7',
         code:makeMainCode(`    int value = 10;\n    while(value < 5){\n        scanf("%d", &value);\n    }\n    printf("WRONG");\n    return 0;`),
-        expect:{ output:'出力はまだありません。', variables:['value = 10'], warningMin:1, hintsInclude:['while文内のscanfは未対応'], scanfInputValue:'7', stepCounts:{ '入力値 7':0, 'while文の条件':0 }, executedExcludes:['scanf("%d"', 'printf("WRONG'] }
+        expect:{ output:"WRONG", variables:["value = 10"], warningMax:0, stepCounts:{"入力値 7":0,"while文の条件":1}, executedExcludes:['scanf("%d"'] }
       },
       {
         name:'Stage1A 0反復while内変数宣言を事前拒否',
@@ -2758,9 +2758,9 @@
         expect:{ output:'出力はまだありません。', variables:['i = 0'], warningMin:1, hintsInclude:['continueは未対応'], stepCounts:{ 'while文の条件':0 }, executedExcludes:['i++;', 'printf("WRONG'] }
       },
       {
-        name:'Stage1A while内do-whileを事前拒否',
+        name:'while内do-whileの後判定と外側の継続',
         code:makeMainCode(`    int i = 0;\n    while(i < 3){\n        do{\n            i++;\n        }while(i < 2);\n    }\n    printf("WRONG");\n    return 0;`),
-        expect:{ output:'出力はまだありません。', variables:['i = 0'], warningMin:1, hintsInclude:['while文内の制御構造は未対応'], stepCounts:{ 'while文の条件':0 }, executedExcludes:['i++;', 'printf("WRONG'] }
+        expect:{ output:'WRONG', variables:['i = 3'], warningMax:0, stepsInclude:['do-whileの後判定'] }
       },
       {
         name:'Stage1A whileの次行開きbraceを拒否して後続停止',
@@ -2948,10 +2948,10 @@
         expect:{ output:'-1', variables:['i = -1', 'k = 1'], warningMax:0, stepsInclude:['更新：i -= 1'], stepCounts:{ 'while文の条件':2 } }
       },
       {
-        name:'Stage1B while内ifのscanfを事前拒否',
+        name:'0反復whileのif内scanfを実行しない',
         input:'7',
         code:makeMainCode(`    int i = 0;\n    while(i < 0){\n        if(1){\n            scanf("%d", &i);\n        }\n    }\n    printf("WRONG");\n    return 0;`),
-        expect:{ output:'出力はまだありません。', variables:['i = 0'], warningMin:1, hintsInclude:['分岐内のscanfは未対応'], scanfInputValue:'7', stepCounts:{ 'while文の条件':0, '入力値 7':0 }, executedExcludes:['scanf("%d"', 'printf("WRONG");'] }
+        expect:{ output:"WRONG", variables:["i = 0"], warningMax:0, stepCounts:{"入力値 7":0,"while文の条件":1}, executedExcludes:['scanf("%d"'] }
       },
       {
         name:'Stage1B while内ifの変数宣言を事前拒否',
@@ -3531,7 +3531,7 @@
         name:'Stage2B for bodyのarray scanfはunsupported維持',
         code:makeMainCode(`    int a[1];\n    int i = 9;\n    for(i = 0; i < 1; i++){\n        scanf("%d", &a[i]);\n    }\n    return 0;`),
         input:'8',
-        expect:{ arrays:[{ name:'a', values:['—'] }], variables:['i = 9'], warningMin:1, hintsInclude:['for文内のscanfは未対応'] }
+        expect:{ arrays:[{ name:'a', values:['—'] }], variables:['i = 9'], warningMin:1, hintsInclude:['scanfの形式を確認'] }
       },
       {
         name:'L-ARRAY4 対応へ移行：Stage2B for内ifのarray access',
@@ -5478,9 +5478,10 @@
           ['if', 'if(1){\nscanf("%d", &n);\n}'],
           ['for', 'int i;\nfor(i = 0; i < 1; i++){\nscanf("%d", &n);\n}'],
           ['while', 'while(n < 1){\nscanf("%d", &n);\n}']
-        ]) await record(`${name}内部scanfは未対応のまま`, async fail => {
+        ]) await record(`${name}内部scanfで1回入力`, async fail => {
           const result = await run(makeMainCode(`int n = 0;\n${block}\nreturn 0;`), '8');
-          if(!result.hasWarnings || result.inputRequired || result.steps.some(step => step.scanfInput)) fail('未対応scanfを実行しました');
+          if(result.hasWarnings || result.inputRequired || result.steps.filter(step => step.scanfInput).length!==1) fail('scanfの確定回数が違います');
+          checkOutput(fail, result, '8\n', '');
         });
         await record('待機時はSTEP無効・履歴保存なし・自動展開', async fail => {
           const before = ui.eval('JSON.stringify(historyEntries)');
@@ -5873,14 +5874,15 @@
           "arrayFor": "#include <stdio.h>\n\n// 【for文を使って配列の各要素に値を代入するプログラム】\n\nint main(void){\n    // 配列のすべての要素を0で初期化する\n    int a[5] = {0};\n    int i;\n\n    // iを0から4まで1ずつ増やしながら繰り返す\n    for(i = 0; i < 5; i++){\n        // 添字iの要素にiの10倍の値を代入する\n        a[i] = i * 10;\n\n        // 代入した要素の値を表示する\n        printf(\"%d\\n\", a[i]);\n    }\n    return 0;\n}",
           "forBasic": "#include <stdio.h>\n\n// 【1から5までの整数を順番に表示するプログラム】\n\nint main(void){\n    int i;\n\n    // iを1から5まで1ずつ増やしながら繰り返す\n    for(i = 1; i <= 5; i++){\n        // 現在のiの値を表示する\n        printf(\"%d \", i);\n    }\n    printf(\"\\n\");\n    return 0;\n}",
           "whileBasic": "#include <stdio.h>\n\n// 【1から5までの整数を順番に表示するプログラム】\n\nint main(void){\n    // 制御変数iを1で初期化する\n    int i = 1;\n\n    // iが5以下である間、処理を繰り返す\n    while(i <= 5){\n        // 現在のiの値を表示する\n        printf(\"%d \", i);\n\n        // iの値を1増やす\n        i++;\n    }\n    printf(\"\\n\");\n    return 0;\n}",
+          "doWhileInput": "#include <stdio.h>\n\nint main(void){\n    int n;\n    do{\n        printf(\"0以外の整数：\");\n        scanf(\"%d\", &n);\n    }while(n == 0);\n\n    // キャストする位置で、割り算の型が変わります。\n    printf(\"先に変換：%f\\n\", (float)n / 2);\n    printf(\"後で変換：%f\\n\", (float)(n / 2));\n    return 0;\n}",
           "nestedFor": "#include <stdio.h>\n\n// 【二重ループを使って行番号と列番号を表示するプログラム】\n\nint main(void){\n    int i, j;\n\n    // 外側のループで行番号を変化させる\n    for(i = 1; i <= 3; i++){\n        // 内側のループで列番号を変化させる\n        for(j = 1; j <= 4; j++){\n            // 現在の行番号と列番号を表示する\n            printf(\"(%d,%d) \", i, j);\n        }\n\n        // 内側のループが終了したら改行する\n        printf(\"\\n\");\n    }\n    return 0;\n}",
           "functionBasic": "#include <stdio.h>\n\n// 【サブ関数を使って2つの整数の和を求めるプログラム】\n\n// サブ関数のプロトタイプ宣言\nint kasan(int a, int b);\n\nint main(void){\n    int s;\n\n    // 2と5を引数として渡し、戻り値をsに代入する\n    s = kasan(2, 5);\n    printf(\"s = %d\\n\", s);\n    return 0;\n}\n\n// 受け取った2つの整数の和を返すサブ関数\nint kasan(int a, int b){\n    int wa;\n    wa = a + b;\n    return wa;\n}",
         };
         const labels = ['四則演算まとめ', '括弧と計算順序',
           '2つの数を入力する', 'if文の基本', 'if〜else文', '入力して条件判定', '配列の基本', '配列とfor文',
-          'for文の基本', 'while文の基本', '二重ループの基本', 'サブ関数の基本'];
+          'for文の基本', 'while文の基本', 'do-whileと繰り返し入力', '二重ループの基本', 'サブ関数の基本'];
         const options = () => [...ui.document.getElementById('sample-select').options].slice(1);
-        await record('初回getsampleで12種類・ID・名称・順序', fail => {
+        await record('初回getsampleで13種類・ID・名称・順序', fail => {
           unlock();
           if(JSON.stringify(options().map(option => option.value)) !== JSON.stringify(Object.keys(expectedCodes)) ||
             JSON.stringify(options().map(option => option.textContent)) !== JSON.stringify(labels)) fail('選択肢が仕様と違います');
@@ -5889,12 +5891,12 @@
         });
         await record('再アンロック・再描画で重複なし', fail => {
           unlock(); ui.renderUnlockedSamples(); ui.renderUnlockedSamples();
-          if(options().length !== 12 || new Set(options().map(option => option.value)).size !== 12) fail('重複しました');
+          if(options().length !== 13 || new Set(options().map(option => option.value)).size !== 13) fail('重複しました');
         });
-        await record('従来のschema v1保存データを読み12種類表示', async fail => {
+        await record('従来のschema v1保存データを読み13種類表示', async fail => {
           ui.localStorage.setItem(keys[0], JSON.stringify({version:1,unlocked:['samples']}));
           ui = await load();
-          if(options().length !== 12) fail('既存解放済み環境へ追加されません');
+          if(options().length !== 13) fail('既存解放済み環境へ追加されません');
         });
         await record('既存解放済みでも毎回アンロック演出を再生', async fail => {
           const dialog = ui.document.getElementById('secret-code-dialog');
@@ -5909,7 +5911,7 @@
             if(ui.matchMedia('(prefers-reduced-motion: reduce)').matches){
               if(animation !== 'none') fail('reduced-motionで動作アニメーションが残っています');
             }else if(!animation.includes('unlock-frame-pulse')) fail('通常表示で成功アニメーションがありません');
-            if(options().length !== 12 || new Set(options().map(option => option.value)).size !== 12) fail('SAMPLE選択肢が重複しました');
+            if(options().length !== 13 || new Set(options().map(option => option.value)).size !== 13) fail('SAMPLE選択肢が重複しました');
             // closeイベントの後片付けは非同期なので、実際の通知を待ちます。
             await new Promise(resolve => {
               dialog.addEventListener('close', resolve, {once:true});
@@ -6008,6 +6010,12 @@
             if(editor.getValue() === code || select.value !== '') fail('自由編集または手入力の選択解除ができません');
           });
         }
+        await record('do-whileのSAMPLEで繰り返し入力と変換位置を確認',async fail=>{
+          edit('999');choose('doWhileInput');
+          if(input.value!=='') fail('サンプル選択時に入力欄が空になりません');
+          await run();await inject('0');await inject('0\n3');
+          if(ui.cVisualizerLiteResult.output!=='0以外の整数：0以外の整数：先に変換：1.500000\n後で変換：1.000000\n') fail('サンプルの演算結果が違います');
+        });
         const legacyOutputs = {all:'13 7 30 3\n',precedence:'14 20\n'};
         for(const [id, expected] of Object.entries(legacyOutputs)){
           await record(`${id} 既存SAMPLEのRUN結果維持`, async fail => {
@@ -7954,15 +7962,16 @@
     }
   },
   {
-    "name": "L-WHILE1 P2 範囲保護 入力",
+    "name": "L-WHILE1 P2 本体内の入力待ち",
     "code": "#include <stdio.h>\nint main(void){\nint i=0;\nwhile(i<1){\nscanf(\"%d\", &i);\ni++;\n}\nprintf(\"WRONG\");\nreturn 0;\n}",
     "expect": {
-      "warningMin": 1,
+      "warningMax": 0,
+      "waiting":{"specifier":"%d","target":"i","expectedType":"int","ordinal":1},
       "outputExcludes": [
         "WRONG"
       ],
       "phase2": {
-        "decisions": []
+        "decisions": [{"iteration":1,"enteredCount":0,"result":true,"nextAction":"body","leftValue":0,"rightValue":1,"operator":"<"}]
       }
     }
   },

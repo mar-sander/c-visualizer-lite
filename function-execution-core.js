@@ -113,7 +113,7 @@ const FunctionExecutionCore = (() => {
       for(const [index,token] of tokenized.tokens.entries()){
         if(token === '(' && ++depth > limits.expressionDepth) fault('EXPRESSION_DEPTH','式の括弧が開発用深さ上限を超えています。',statement,'validation',true);
         if(token === ')') depth--;
-        const castType=['int','double'].includes(token)&&tokenized.tokens[index-1]==='('&&tokenized.tokens[index+1]===')';
+        const castType=isExplicitCastType(token)&&tokenized.tokens[index-1]==='('&&tokenized.tokens[index+1]===')';
         if((C_SYNTAX_KEYWORDS.has(token) || C_SYNTAX_TYPES.has(token))&&!castType) fault('UNSUPPORTED_EXPRESSION','この式はL-FUNC3の対応範囲外です。',statement,'validation');
       }
       if(!inspectConditionalExpressionSyntax(expr)) fault('EXPRESSION_SYNTAX','式の構文が不正または関数コアの対応範囲外です。',statement,'validation');
@@ -181,44 +181,103 @@ const FunctionExecutionCore = (() => {
         calculationType:operands.type, computed, stored:value, targetType:type};
       emit(event,statement,{target:name,loopUpdate},{write:{name,type,value}});
     }
-    function runFor(node, frame){
-      const requireControl = statement => {
-        const name=statement.name;
-        if(!hasOwnSymbol(frame.state.variables,name)) fault('UNDECLARED_TARGET','forヘッダーの変数がこの関数で宣言されていません。',statement);
-        if(executionScalarType(frame.state,name)!=='int') fault('FOR_CONTROL_TYPE','forヘッダーの代入先は宣言済みのint変数が必要です。',statement);
-      };
-      requireControl(node.init);
-      requireControl(node.update);
-      const scopeId=frame.scopeId, sourceId=node.start;
-      const visit={sourceId,visitId:scopeId+':'+sourceId,callId:frame.callId,control:node.init.name,iteration:0};
+    let nextVisitId=0;
+    function runLoop(node,frame,bodies){
+      const isFor=node.kind==='for', postTest=node.kind==='do-while';
+      if(isFor){
+        for(const statement of [node.init,node.update]){
+          const name=statement.name;
+          if(!hasOwnSymbol(frame.state.variables,name)) fault('UNDECLARED_TARGET','forヘッダーの変数がこの関数で宣言されていません。',statement);
+          if(executionScalarType(frame.state,name)!=='int') fault('FOR_CONTROL_TYPE','forヘッダーの代入先は宣言済みのint変数が必要です。',statement);
+        }
+      }
+      const parent=loop,sourceId=node.start,scopeId=frame.scopeId;
+      const legacy=isFor && !parent && frame!==main;
+      const visit={sourceId,visitId:scopeId+':'+sourceId+(legacy?'':':'+(++nextVisitId)),
+        callId:frame.callId,control:node.init?.name || node.kind,iteration:0,
+        ...(legacy?{}:{kind:node.kind,parent:parent?.visitId ?? null})};
       emit('loop-enter',node,{loop:{...visit}});
       loop=visit;
-      tick(node.init);
-      writeLoopScalar(frame,node.init,'for-init');
-      for(let iteration=1;;iteration++){
-        const condition=node.condition;
+      if(isFor){
+        tick(node.init);
+        writeLoopScalar(frame,node.init,'for-init');
+      }
+      const condition=node.condition;
+      function check(){
         tick(condition);
-        loop={...visit,iteration};
         const evaluated=expressionValue(condition.expr,frame,condition,false);
-        const result=evaluated.value!==0, completed=loopTotals.get(sourceId) || 0;
+        const result=evaluated.value!==0,completed=loopTotals.get(sourceId)||0;
         const next=result ? (completed>=MAX_FOR_ITERATIONS ? 'limit' : 'body') : 'exit';
         emit('loop-condition',condition,{loopDecision:{expression:condition.expr,result,next,
           evaluated:{type:evaluated.type,value:evaluated.value},comparison:evaluated.comparison ?? null},
           ...expressionMetadata(evaluated)});
-        if(next==='exit'){
-          emit('loop-exit',condition,{loopReason:'condition-false'});
-          loop=null;
-          return;
-        }
-        if(next==='limit') fault('FOR_ITERATION_LIMIT','同じfor文の本体実行がRUN全体で安全上限に達しました。',condition,'runtime',true);
-        loopTotals.set(sourceId,completed+1);
-        for(const statement of node.body){
-          tick(statement);
-          writeLoopScalar(frame,statement,statement.kind==='update'?'update':'assign');
-        }
-        tick(node.update);
-        writeLoopScalar(frame,node.update,'for-update');
+        if(next==='limit') fault('FOR_ITERATION_LIMIT','同じループの本体実行がRUN全体で安全上限に達しました。',condition,'runtime',true);
+        return next;
       }
+      function exit(reason,statement){
+        emit('loop-exit',statement,{loopReason:reason});
+        loop=parent;
+      }
+      for(let iteration=1;;iteration++){
+        loop={...visit,iteration};
+        if(!postTest && check()==='exit'){
+          exit('condition-false',condition);
+          return null;
+        }
+        loopTotals.set(sourceId,(loopTotals.get(sourceId)||0)+1);
+        if(!isFor) emit('body-enter',node);
+        const control=runBody(node.body,frame,bodies);
+        if(control?.kind==='waiting-input') return control;
+        if(control){
+          exit(control.kind==='break'?'break':'return',control.node);
+          return control.kind==='break'?null:control;
+        }
+        if(!isFor) emit('body-end',condition);
+        if(postTest){
+          if(check()==='exit'){
+            exit('condition-false',condition);
+            return null;
+          }
+        }
+        if(isFor){
+          tick(node.update);
+          writeLoopScalar(frame,node.update,'for-update');
+        }
+      }
+    }
+    function runBody(nodes,frame,bodies){
+      for(const node of nodes){
+        tick(node);
+        let control;
+        if(node.kind==='branch'){
+          for(const branch of node.branches){
+            if(branch.condition===null){
+              control=runBody(branch.body,frame,bodies);
+              break;
+            }
+            const evaluated=expressionValue(branch.condition,frame,branch,false),conditionMet=evaluated.value!==0;
+            const simpleReturn=node.branches.length===2 && node.branches[1].condition===null &&
+              node.branches.every(part=>part.body.length===1 && part.body[0].kind==='return') && frame!==main && !loop;
+            emit('branch-decision',branch,{branchDecision:{condition:branch.condition,conditionMet,
+              selectedBranch:conditionMet?'if':'else',comparison:evaluated.comparison ?? null,
+              ...(simpleReturn ? {} : {block:true})},...expressionMetadata(evaluated)},
+              undefined,{conditionType:evaluated.type,conditionValue:evaluated.value});
+            if(conditionMet){
+              control=runBody(branch.body,frame,bodies);
+              break;
+            }
+          }
+        }else if(node.kind==='declare') declare(frame,node);
+        else if(node.kind==='assign') assign(frame,node);
+        else if(node.kind==='update') writeLoopScalar(frame,node,'update');
+        else if(node.kind==='for' || node.kind==='do-while' || node.kind==='while') control=runLoop(node,frame,bodies);
+        else if(node.kind==='scanf') control=readInput(node,frame);
+        else if(node.kind==='printf') print(node);
+        else if(node.kind==='call') control=call(node,bodies);
+        else if(node.kind==='break' || node.kind==='return') return {kind:node.kind,node};
+        if(control) return control;
+      }
+      return null;
     }
     function print(statement){
       const args = evaluatePrintfArguments(statement.parsedFormat,statement.args,main.state);
@@ -230,34 +289,26 @@ const FunctionExecutionCore = (() => {
       emit('printf',statement,{...expressionMetadata({castConversions,mathCalls}),printfOutput:{text:formatted.text}},
         {stdout:formatted.text});
     }
-    function readInput(statement){
-      const name=statement.name;
-      if(!hasOwnSymbol(main.state.variables,name)) fault('SCANF_TARGET','scanfの変数が宣言されていません。',statement);
-      if(executionScalarType(main.state,name)!=='int') fault('SCANF_TYPE','%d で入力できるのはint型の変数だけです。',statement);
-      let next = inputIndex;
-      while(next<inputLines.length && inputLines[next].trim()==='')next++;
-      if(next>=inputLines.length){
-        const request={kind:'scanf',lineNo:statement.lineNo,specifier:'%d',target:name,expectedType:'int',ordinal:successfulScanfCount+1};
-        emit('input-wait',statement,{inputRequest:{...request}});
-        inputRequest = request;
-        return false;
+    function readInput(statement, frame){
+      const {name,specifier,targetType}=statement;
+      if(!hasOwnSymbol(frame.state.variables,name)) fault('SCANF_TARGET','scanfの変数が宣言されていません。',statement);
+      if(executionScalarType(frame.state,name)!==targetType) fault('SCANF_TYPE',`${specifier} で入力できるのは${targetType}型の変数だけです。`,statement);
+      const consumed=consumeScanfInput(inputLines,inputIndex,statement,statement.lineNo,successfulScanfCount+1);
+      if(consumed.request){
+        emit('input-wait',statement,{inputRequest:{...consumed.request}},{frame});
+        inputRequest=consumed.request;
+        return {kind:'waiting-input'};
       }
-      const rawInput=inputLines[next],inputText=rawInput.trim();
-      if(!/^[-+]?\d+$/.test(inputText))fault('SCANF_INTEGER','scanfで整数として読み取れない入力値です。1行に1つ、整数を入力してください。',statement);
-      const converted=convertScalarValue(Number(inputText),'int');
-      if(!converted.ok)fault('SCANF_VALUE',converted.error,statement);
-      emit('scanf',statement,{target:name,scanfInput:{
-        specifier:'%d',target:name,targetType:'int',rawInput,inputDisplay:inputText,
-        storedDisplay:displayScalarValue(converted.value,'int')
-      }},{write:{name,type:'int',value:converted.value},nextInputIndex:next+1});
-      return true;
+      if(consumed.error) fault(consumed.rangeError?'SCANF_VALUE':specifier==='%d'?'SCANF_INTEGER':'SCANF_VALUE',consumed.error,statement);
+      emit('scanf',statement,{target:name,scanfInput:consumed.input,controlledInput:statement.controlled},
+        {frame,write:{name,type:targetType,value:consumed.value},nextInputIndex:consumed.nextIndex});
+      return null;
     }
     // Split statements only inside the catalog's contentRange. This does not
     // discover functions or synthesize a different C source/main function.
     function parseBody(fn, masked, budget){
       const definition = fn.definitions[0], range = definition.contentRange;
-      const nodes = [], names = new Set(fn.name === 'main' ? [] : definition.parameters.map(p => p.name));
-      let start = range.start.offset, quote = null, escaped = false, parentheses = 0;
+      const names = new Set(fn.name === 'main' ? [] : definition.parameters.map(p => p.name));
       function position(offset){
         let lo=0,hi=lineStarts.length;
         while(lo+1<hi){const mid=(lo+hi)>>1;if(lineStarts[mid]<=offset)lo=mid;else hi=mid;}
@@ -268,6 +319,7 @@ const FunctionExecutionCore = (() => {
         return {lineNo:begin.line,functionName:fn.name,start:offset,end,range:{start:begin,end:position(end)}};
       }
       function balanced(open, opening, closing){
+        if(masked[open]!==opening) fault('CONTROL_BOUNDARY','制御構造の括弧を確認してください。',nodeAt(open,open+1),'validation');
         let depth=0,quote=null,escaped=false;
         for(let i=open;i<range.end.offset;i++){
           const ch=masked[i];
@@ -280,19 +332,6 @@ const FunctionExecutionCore = (() => {
         fault('BRANCH_BOUNDARY','if/elseの括弧・本文境界を確認できません。',nodeAt(open,open+1),'validation');
       }
       const skipSpace=offset=>{while(offset<range.end.offset&&/\s/.test(masked[offset]))offset++;return offset;};
-      function branchReturn(open){
-        if(masked[open]!=='{')fault('BRANCH_FORM','if/elseは波かっこ付きのreturn本文だけに対応しています。',nodeAt(open,open+1),'validation');
-        const close=balanced(open,'{','}'),begin=skipSpace(open+1),text=masked.slice(begin,close).trim(),node=nodeAt(begin,close);
-        const match=/^return\s+([\s\S]+);$/.exec(text);
-        if(!match)fault('BRANCH_RETURN','分岐の各本文にはreturn 整数式;が必要です。入れ子・複合本文は現在の対応範囲外です。',node,'validation');
-        node.kind='return';node.expr=match[1].trim();
-        checkExpression(node.expr,node);
-        if(!inspectConditionalExpressionSyntax(node.expr))fault('RETURN_SYNTAX','return式の構文を確認してください。',node,'validation');
-        if(++budget.count>limits.statements)fault('STATEMENT_LIMIT','本文の文数が開発用上限を超えています。',node,'validation',true);
-        // range excludes whitespace after the return statement.
-        node.end=begin+text.length;node.range.end=position(node.end);
-        return {node,close};
-      }
       function checkCondition(condition,marker,label='条件式'){
         if(condition.length>limits.expressionCharacters)fault('EXPRESSION_LIMIT','条件式が開発用の長さ上限を超えています。',marker,'validation',true);
         let conditionDepth=0,conditionQuote=false,conditionEscaped=false;
@@ -311,27 +350,32 @@ const FunctionExecutionCore = (() => {
         if(!inspectConditionalExpressionSyntax(condition))fault('CONDITION_SYNTAX',label+'の構文を確認してください。',marker,'validation');
         return operands;
       }
-      function parseBranch(begin){
-        const marker=nodeAt(begin,begin+2);
-        if(fn.name==='main')fault('BRANCH_CONTEXT','FUNCTIONの分岐returnはサブ関数直下だけに対応しています。',marker,'validation');
-        const open=skipSpace(begin+2);
-        if(masked[open]!=='(')fault('BRANCH_FORM','ifの条件を括弧で囲んでください。',marker,'validation');
-        const conditionEnd=balanced(open,'(',')'),condition=masked.slice(open+1,conditionEnd).trim();
-        const operands=checkCondition(condition,marker,'if条件');
-        const yes=branchReturn(skipSpace(conditionEnd+1));
-        const elseStart=skipSpace(yes.close+1);
-        if(!/^else\b/.test(masked.slice(elseStart)))fault('BRANCH_ELSE','このStageの分岐returnはif/elseの両側が必要です。',nodeAt(elseStart,elseStart+1),'validation');
-        const no=branchReturn(skipSpace(elseStart+4)),node=nodeAt(begin,no.close+1);
-        if(++budget.count>limits.statements)fault('STATEMENT_LIMIT','本文の文数が開発用上限を超えています。',node,'validation',true);
-        node.kind='branch';node.condition=condition;node.operands=operands;node.ifReturn=yes.node;node.elseReturn=no.node;
-        nodes.push(node);start=no.close+1;
-        return no.close;
+      function parseBranch(begin, depth, inLoop){
+        const branches=[];
+        let cursor=begin, fallback=false;
+        do{
+          const marker=nodeAt(cursor,cursor+2);
+          let condition=null;
+          if(!fallback){
+            const open=skipSpace(cursor+2);
+            if(masked[open]!=='(')fault('BRANCH_FORM','ifの条件を括弧で囲んでください。',marker,'validation');
+            const end=balanced(open,'(',')');
+            condition=masked.slice(open+1,end).trim();
+            checkCondition(condition,marker,'if条件');
+            cursor=skipSpace(end+1);
+          }
+          const part=parseBlock(cursor,depth,inLoop);
+          branches.push({...marker,condition,body:part.body});
+          cursor=skipSpace(part.end);
+          if(fallback || !/^else\b/.test(masked.slice(cursor))) break;
+          cursor=skipSpace(cursor+4);
+          fallback=!/^if\b/.test(masked.slice(cursor));
+        }while(true);
+        return {...nodeAt(begin,cursor),kind:'branch',branches,end:cursor};
       }
-      function parseFor(structure){
-        const begin=structure.keywordRange.start.offset, end=structure.range.end.offset;
-        const node=nodeAt(begin,end);
-        if(fn.name==='main' || !structure.bodyRange) fault('FOR_CONTEXT','サブ関数直下の波かっこ付きforだけに対応しています。',node,'validation');
-        const bodyOpen=structure.bodyRange.start.offset, bodyEnd=structure.bodyRange.end.offset-1;
+      function parseFor(begin, depth){
+        const open=skipSpace(begin+3), close=balanced(open,'(',')');
+        const bodyOpen=skipSpace(close+1), node=nodeAt(begin,bodyOpen+1);
         const header=parseForHeader(masked.slice(begin,bodyOpen+1),{clauseRanges:true,allowIdentifierUpdate:false});
         if(!header.ok) fault('FOR_HEADER',header.error,node,'validation');
         const parts=header.ranges.map(part=>nodeAt(begin+part.start,begin+part.end));
@@ -353,32 +397,34 @@ const FunctionExecutionCore = (() => {
         checkWrite(init);
         checkCondition(condition.expr,condition);
         checkWrite(update);
-        const body=[];
-        let first=skipSpace(bodyOpen+1);
-        // 事前検査済みの単文列を元ソース座標に結び付けます。文字定数内のセミコロンは区切りません。
-        const tokens=masked.slice(bodyOpen+1,bodyEnd).matchAll(/'(?:\\[\s\S]|[^'\\])*'|;/g);
-        for(const token of tokens){
-          if(token[0]!==';') continue;
-          const end=bodyOpen+2+token.index, part=nodeAt(first,end);
-          const statement=parseFunctionForStatement(masked.slice(first,end));
-          if(!statement) fault('FOR_BODY','for本体には対応するスカラー代入・更新だけを記述してください。',part,'validation');
-          const write={...part,...statement};
-          count(write);
-          checkWrite(write);
-          body.push(write);
-          first=skipSpace(end);
-        }
-        if(first!==bodyEnd) fault('FOR_BODY','for本体の文末を確認してください。',node,'validation');
-        nodes.push({...node,kind:'for',init,condition,update,body});
-        start=end;
-        return end-1;
+        const block=parseBlock(bodyOpen,depth,true);
+        return {...nodeAt(begin,block.end),kind:'for',init,condition,update,body:block.body};
       }
-      const forAt=new Map(fn.structures.filter(item=>fn.name!=='main' && item.kind==='for').map(item=>[item.keywordRange.start.offset,item]));
-      function parse(end){
-        const raw = masked.slice(start,end), leading = raw.search(/\S/);
-        if(leading < 0){start=end;return;}
-        const node = nodeAt(start+leading,end), text = raw.trim();start=end;
-        if(++budget.count > limits.statements) fault('STATEMENT_LIMIT','本文の文数が開発用上限を超えています。',node,'validation',true);
+      function parseBlock(open,depth,inLoop){
+        if(masked[open]!=='{') fault('BLOCK_FORM','本体を波かっこで囲んでください。',nodeAt(open,open+1),'validation');
+        if(depth>=12) fault('CONTROL_DEPTH','制御構造の入れ子は12階層までです。',nodeAt(open,open+1),'validation',true);
+        const close=balanced(open,'{','}');
+        return {body:parseSequence(open+1,close,depth+1,inLoop),end:close+1};
+      }
+      function parseTestLoop(begin, depth, postTest){
+        const kind=postTest?'do-while':'while';
+        let keyword=begin, block;
+        if(postTest){
+          block=parseBlock(skipSpace(begin+2),depth,true);
+          keyword=skipSpace(block.end);
+          if(!/^while\b/.test(masked.slice(keyword))) fault('DO_TAIL','doの末尾にwhile(条件);が必要です。',nodeAt(keyword,keyword+1),'validation');
+        }
+        const open=skipSpace(keyword+5),close=balanced(open,'(',')');
+        const condition={...nodeAt(keyword,close+1),expr:masked.slice(open+1,close).trim()};
+        checkCondition(condition.expr,condition);
+        const next=skipSpace(close+1);
+        if(postTest && masked[next]!==';') fault('DO_TAIL','do-whileの末尾にセミコロンが必要です。',condition,'validation');
+        if(!postTest) block=parseBlock(next,depth,true);
+        const end=postTest?next+1:block.end;
+        return {...nodeAt(begin,end),kind,condition,body:block.body};
+      }
+      function parse(begin,end,depth,inLoop){
+        const text=masked.slice(begin,end).trim(),node=nodeAt(begin,end);
         const calls = catalog.calls.filter(c => c.range.start.offset >= node.start && c.range.end.offset <= node.end);
         if(calls.length){
           const call = calls[0];
@@ -386,11 +432,13 @@ const FunctionExecutionCore = (() => {
           const callee = catalog.functions.find(f => f.name === call.callee);
           node.kind='call';node.call=call;node.callee=callee;
           node.arguments=call.arguments.map(arg => masked.slice(arg.range.start.offset,arg.range.end.offset).trim());
+          if(depth) fault('CALL_CONTEXT','関数呼出はmain直下に置いてください。',node,'validation');
           for(const expr of node.arguments) checkExpression(expr,node);
-          nodes.push(node);return;
+          return node;
         }
         const multiple = parseMultipleScalarDeclaration(text), single = matchScalarDeclaration(text);
         if(multiple.matched || single){
+          if(depth) fault('LOCAL_BLOCK_DECLARATION','制御構造内の局所宣言は対応範囲外です。',node,'validation');
           if(multiple.matched && !multiple.ok) fault('DECLARATION_SYNTAX',multiple.message,node,'validation');
           node.kind='declare';node.type=multiple.matched ? multiple.type : single[1];
           node.declarators=multiple.matched ? multiple.declarators : [{name:single[2],expr:single[3]}];
@@ -401,10 +449,17 @@ const FunctionExecutionCore = (() => {
           if(!match) fault('RETURN_SYNTAX','returnには整数式とセミコロンが必要です。',node,'validation');
           node.kind='return';node.expr=match[1].trim();checkExpression(node.expr,node);
           if(fn.name === 'main' && !/^0$/.test(node.expr)) fault('MAIN_RETURN','mainは従来のreturn 0;だけを扱います。',node,'validation');
-        }else if(fn.name === 'main' && /^scanf\b/.test(text)){
-          const match=/^scanf\s*\(\s*"%d"\s*,\s*&\s*([A-Za-z_]\w*)\s*\)\s*;$/.exec(text);
-          if(!match)fault('SCANF_FORMAT','FUNCTIONではmain直下のscanf("%d", &int変数);だけに対応しています。',node,'validation');
-          node.kind='scanf';node.name=match[1];checkedName(node.name,node);
+        }else if(isScanfStatementCandidate(codeOutsideStringAndLineComment(text))){
+          const input=parseScanfStatement(text);
+          if(!input) fault('SCANF_FORMAT','対応する書式と1つのスカラー変数を指定してください。',node,'validation');
+          Object.assign(node,input,{kind:'scanf',controlled:depth>0});checkedName(node.name,node);
+        }else if(/^break\s*;$/.test(text)){
+          if(!inLoop) fault('BREAK_CONTEXT','breakはループの本体内で使ってください。',node,'validation');
+          node.kind='break';
+        }else if(inLoop && parseVariableUpdate(text,true)){
+          const update=parseVariableUpdate(text,true);
+          Object.assign(node,{kind:'update',name:update.name,update});
+          checkedName(node.name,node);
         }else if(fn.name === 'main' && matchSimplePrintfStatement(text)){
           const match=matchSimplePrintfStatement(text);node.kind='printf';
           if(match[1].includes('%%')) fault('PRINTF_FORMAT','printfの%%は現在未対応です。',node,'validation');
@@ -415,25 +470,39 @@ const FunctionExecutionCore = (() => {
           if(!match) fault('UNSUPPORTED_STATEMENT','この本文はL-FUNC3の直線的な宣言・代入・return対応範囲外です。',node,'validation');
           node.kind='assign';node.name=match[1];node.expr=match[2];checkedName(node.name,node);checkExpression(node.expr,node);
         }
-        nodes.push(node);
+        return node;
       }
-      for(let i=start;i<range.end.offset;i++){
-        const ch=masked[i];
-        if(escaped){escaped=false;continue;}
-        if(quote){if(ch==='\\')escaped=true;else if(ch===quote)quote=null;continue;}
-        if(ch==='"'||ch==="'"){quote=ch;continue;}
-        if(parentheses===0 && forAt.has(i) && !masked.slice(start,i).trim()){
-          i=parseFor(forAt.get(i));continue;
+      function parseSequence(begin,end,depth,inLoop){
+        const statements=[];
+        for(let cursor=skipSpace(begin);cursor<end;cursor=skipSpace(statements.at(-1).end)){
+          const rest=masked.slice(cursor,end);
+          let node;
+          if(/^do\b/.test(rest)) node=parseTestLoop(cursor,depth,true);
+          else if(/^while\b/.test(rest)) node=parseTestLoop(cursor,depth,false);
+          else if(/^for\b/.test(rest)) node=parseFor(cursor,depth);
+          else if(/^if\b/.test(rest)) node=parseBranch(cursor,depth,inLoop);
+          else{
+            const token=/'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"|[;{}]/g;
+            let finish;
+            for(const match of rest.matchAll(token)){
+              if(match[0]===';'){finish=cursor+match.index+1;break;}
+              if(match[0]==='{' || match[0]==='}') break;
+            }
+            if(finish===undefined) fault('STATEMENT_SYNTAX','文末のセミコロンまたは対応する本文がありません。',nodeAt(cursor,end),'validation');
+            node=parse(cursor,finish,depth,inLoop);
+          }
+          if(++budget.count>limits.statements) fault('STATEMENT_LIMIT','本文の文数が開発用上限を超えています。',node,'validation',true);
+          statements.push(node);
         }
-        if(parentheses===0 && /^if\b/.test(masked.slice(i)) && !masked.slice(start,i).trim()){
-          i=parseBranch(i);continue;
-        }
-        if(ch==='{'||ch==='}') fault('NESTED_BODY','関数コアでは入れ子の本文や分岐を実行しません。',nodeAt(i,i+1),'validation');
-        if(ch==='(')parentheses++;if(ch===')')parentheses--;
-        if(ch===';'&&parentheses===0)parse(i+1);
+        return statements;
       }
-      if(masked.slice(start,range.end.offset).trim()) fault('STATEMENT_SYNTAX','文末のセミコロンまたは対応する本文がありません。',nodeAt(start,range.end.offset),'validation');
-      if(fn.name !== 'main' && !nodes.some(n => n.kind==='return'||n.kind==='branch')) fault('MISSING_RETURN','サブ関数にreturnがありません。',nodeAt(range.start.offset,range.end.offset),'validation');
+      const nodes=parseSequence(range.start.offset,range.end.offset,0,false);
+      function canReturn(list){
+        return list.some(node=>node.kind==='return' ||
+          node.kind==='branch' && node.branches.at(-1).condition===null && node.branches.every(part=>canReturn(part.body)) ||
+          node.kind==='do-while' && canReturn(node.body));
+      }
+      if(fn.name!=='main' && !canReturn(nodes))fault('MISSING_RETURN','サブ関数にreturnがありません。',nodeAt(range.start.offset,range.end.offset),'validation');
       return nodes;
     }
     function tick(statement){
@@ -441,53 +510,40 @@ const FunctionExecutionCore = (() => {
     }
     function call(statement, bodies){
       const target=statement.call.assignmentTarget,fn=statement.callee;
-      if(!hasOwnSymbol(main.state.variables,target)||!['int','double'].includes(executionScalarType(main.state,target))) fault('CALL_TARGET','戻り値の代入先は宣言済みint/doubleスカラーが必要です。',statement);
+      if(!hasOwnSymbol(main.state.variables,target)||!['int','float','double'].includes(executionScalarType(main.state,target))) fault('CALL_TARGET','戻り値の代入先は宣言済みint/doubleスカラーが必要です。',statement);
       const signature=fn.descriptor,parameters=fn.definitions[0].parameters;
-      if(!signature || !['int','double'].includes(signature.returnType) || !Array.isArray(signature.parameterTypes) ||
+      if(!signature || !['int','float','double'].includes(signature.returnType) || !Array.isArray(signature.parameterTypes) ||
         signature.parameterTypes.length>4 || signature.parameterTypes.length!==parameters.length ||
         signature.parameterTypes.some((type,i)=>!['int','double'].includes(type)||type!==parameters[i].type)) fault('FUNCTION_SIGNATURE','関数署名descriptorの整合を確認できません。',statement,'validation');
       if(statement.arguments.length!==signature.parameterTypes.length) fault('ARGUMENT_COUNT','実引数の個数が関数署名と一致しません。',statement);
       const bindings=statement.arguments.map((expr,i) => {
-        if(!/^[A-Za-z_]\w*$/.test(expr)&&!/^(?:[+-]\s*)?(?:\d+\.\d*|\.\d+|\d+)$/.test(expr)) fault('ARGUMENT_FORM','実引数はint/doubleスカラーまたは10進整数/小数リテラルだけです。',statement);
+        if(!containsExplicitCastCandidate(expr) && !/^[A-Za-z_]\w*$/.test(expr)&&!/^(?:[+-]\s*)?(?:\d+\.\d*|\.\d+|\d+)$/.test(expr)) fault('ARGUMENT_FORM','実引数はint/doubleスカラーまたは10進整数/小数リテラルだけです。',statement);
         const result=expressionValue(expr,main,statement,false);
-        if(!['int','double'].includes(result.type)) fault('ARGUMENT_TYPE','実引数はint/double型だけです。',statement);
+        if(!['int','double'].includes(result.type) && !(result.type==='float' && containsExplicitCastCandidate(expr))) fault('ARGUMENT_TYPE','実引数はint/double型だけです。',statement);
         const type=signature.parameterTypes[i],converted=convertScalarValue(result.value,type);
         if(!converted.ok)fault('ARGUMENT_VALUE',converted.error,statement);
-        return {expression:expr,sourceType:result.type,sourceValue:result.value,sourceDisplay:displayScalarValue(result.value,result.type),parameterName:parameters[i].name,parameterType:type,value:converted.value,display:displayScalarValue(converted.value,type)};
+        return {expression:expr,sourceType:result.type,sourceValue:result.value,sourceDisplay:displayScalarValue(result.value,result.type),parameterName:parameters[i].name,parameterType:type,value:converted.value,display:displayScalarValue(converted.value,type),...expressionMetadata(result)};
       });
       if(callCount>=limits.calls) fault('CALL_LIMIT','関数呼出数が開発用上限に達しました。',statement,'runtime',true);
       const callId=++callCount;
-      emit('call',statement,{callId,calleeName:fn.name,argumentBindings:bindings.map(b=>({...b}))},
+      emit('call',statement,{callId,calleeName:fn.name,argumentBindings:bindings.map(b=>({...b})),
+        ...expressionMetadata({castConversions:bindings.flatMap(b=>b.castConversions||[]),mathCalls:bindings.flatMap(b=>b.mathCalls||[])})},
         undefined,trace?{target,returnType:signature.returnType}:undefined);
       const callee = {functionName:fn.name,scopeId:fn.name+'#'+callId,callId,callLineNo:statement.lineNo,state:createMainExecutionState()};
       parameters.forEach((param,i)=>declareExecutionScalar(callee.state,param.name,bindings[i].value,param.type));
       emit('arguments',statement,{lineNo:fn.definitions[0].headerRange.start.line,range:fn.definitions[0].headerRange,
         argumentBindings:bindings.map(b=>({...b}))},{frame:callee});
-      let control={kind:'normal'};
-      for(let node of bodies.get(fn.name)){
-        tick(node);
-        if(node.kind==='branch'){
-          if(!containsMathFunctionCandidate(node.condition))for(const operand of node.operands)expressionValue(operand,active,node,false);
-          const evaluated=expressionValue(node.condition,active,node,false),conditionMet=evaluated.value!==0;
-          emit('branch-decision',node,{branchDecision:{condition:node.condition,conditionMet,selectedBranch:conditionMet?'if':'else',comparison:evaluated.comparison ? {...evaluated.comparison} : null},...expressionMetadata(evaluated)},
-            undefined,trace?{conditionType:evaluated.type,conditionValue:evaluated.value}:undefined);
-          node=conditionMet?node.ifReturn:node.elseReturn;tick(node);
-        }
-        if(node.kind==='declare')declare(active,node);
-        else if(node.kind==='assign')assign(active,node);
-        else if(node.kind==='for')runFor(node,active);
-        else if(node.kind==='return'){
-          const result=expressionValue(node.expr,active,node,false),converted=convertScalarValue(result.value,signature.returnType);
-          if(!converted.ok)fault('RETURN_VALUE',converted.error,node);
-          emit('return',node,{returnValue:converted.value,returnType:signature.returnType,
-            returnDisplay:displayScalarValue(converted.value,signature.returnType),
-            returnExpression:{expression:node.expr,type:result.type,value:result.value,display:displayScalarValue(result.value,result.type)},
-            ...expressionMetadata(result)});
-          control={kind:'return',value:converted.value,type:signature.returnType};
-          break;
-        }
-      }
-      if(control.kind!=='return')fault('MISSING_RETURN','戻り値が確定しませんでした。',statement);
+      const outcome=runBody(bodies.get(fn.name),callee,bodies);
+      if(outcome?.kind==='waiting-input') return outcome;
+      if(outcome?.kind!=='return') fault('MISSING_RETURN','戻り値が確定しませんでした。',statement);
+      const node=outcome.node;
+      const result=expressionValue(node.expr,callee,node,false),converted=convertScalarValue(result.value,signature.returnType);
+      if(!converted.ok) fault('RETURN_VALUE',converted.error,node);
+      const control={value:converted.value,type:signature.returnType};
+      emit('return',node,{returnValue:control.value,returnType:control.type,
+        returnDisplay:displayScalarValue(control.value,control.type),
+        returnExpression:{expression:node.expr,type:result.type,value:result.value,display:displayScalarValue(result.value,result.type)},
+        ...expressionMetadata(result)});
       // 既存の診断優先順を維持し、呼出元の予算を格納先変換より先に確認する。
       recordCapacity(statement,main,0,output.length);
       const write = prepareWrite(main,target,control.value,statement);
@@ -521,15 +577,9 @@ const FunctionExecutionCore = (() => {
         bodies.set(fn.name,parseBody(fn,masked,budget));
       }
       if(!bodies.has('main'))fault('MISSING_MAIN','実行可能なmainの本文がありません。',null,'validation');
-      for(const node of bodies.get('main')){
-        tick(node);
-        if(node.kind==='declare')declare(main,node);
-        else if(node.kind==='assign')assign(main,node);
-        else if(node.kind==='call')call(node,bodies);
-        else if(node.kind==='printf')print(node);
-        else if(node.kind==='scanf'){if(!readInput(node)){status='waiting-input';break;}}
-        else if(node.kind==='return'){emit('program-end',node);break;}
-      }
+      const outcome=runBody(bodies.get('main'),main,bodies);
+      if(outcome?.kind==='waiting-input') status='waiting-input';
+      else if(outcome?.kind==='return') emit('program-end',outcome.node);
     }catch(error){
       status=error.safety?'safety-stop':'error';
       const s=error.statement;

@@ -86,7 +86,7 @@ const FunctionPreflightTests = (() => {
 
   for(const [label,proto,def] of [
     ['void戻り値','void kasan(int a,int b);','void kasan(int a,int b){return;}'],
-    ['float戻り値','float kasan(int a,int b);','float kasan(int a,int b){return 1.2;}'],
+    ['char戻り値','char kasan(int a,int b);','char kasan(int a,int b){return 65;}'],
     ['ポインタ戻り値','int *kasan(int a,int b);','int *kasan(int a,int b){return 0;}'],
     ['ポインタ引数','int kasan(int *a,int b);','int kasan(int *a,int b){return b;}'],
     ['配列引数','int kasan(int a[],int b);','int kasan(int a[],int b){return b;}'],
@@ -109,7 +109,7 @@ const FunctionPreflightTests = (() => {
     ['実引数の副作用','s=kasan(s++,5);','ARGUMENT_FORM_UNSUPPORTED'],
     ['未宣言の代入先','x=kasan(2,5);','ASSIGNMENT_TARGET_UNSUPPORTED'],
     ['配列の代入先','int a[2];\na=kasan(2,5);','ASSIGNMENT_TARGET_UNSUPPORTED'],
-    ['floatの代入先','float x;\nx=kasan(2,5);','ASSIGNMENT_TARGET_UNSUPPORTED'],
+    ['charの代入先','char x;\nx=kasan(2,5);','ASSIGNMENT_TARGET_UNSUPPORTED'],
     ['関数名の変数による隠蔽','int kasan;\ns=kasan(2,5);','CALLEE_SHADOWED'],
   ]) add(label,withCall(body),'UNSUPPORTED',code);
   add('再帰',main('')+'\nint kasan(int a,int b){\nint s;\ns=kasan(a,b);\nreturn s;\n}','UNSUPPORTED','RECURSION_UNSUPPORTED');
@@ -160,7 +160,7 @@ const FunctionPreflightTests = (() => {
   add('式の関数ポインタキャスト相当',main('int s;\ns=((fp))(1,2);'),'UNSUPPORTED','INDIRECT_CALL_UNSUPPORTED');
   add('サブ関数内の配列宣言',main('')+'\n'+definition.replace('int wa;','int wa[2];'),'UNSUPPORTED','SUBFUNCTION_ARRAY_UNSUPPORTED');
   add('サブ関数内のstatic宣言',main('')+'\n'+definition.replace('int wa;','static int wa;'),'UNSUPPORTED','SUBFUNCTION_DECLARATION_UNSUPPORTED');
-  add('サブ関数内の入力',main('')+'\n'+definition.replace('wa=a+b;','scanf("%d",&wa);'),'UNSUPPORTED','SUBFUNCTION_INPUT_UNSUPPORTED');
+  add('サブ関数内の入力',main('')+'\n'+definition.replace('wa=a+b;','scanf("%d",&wa);'),'DEFINITE');
 
   function run(inspect){
     const rows = [];

@@ -9,7 +9,7 @@ const FunctionPreflight = (() => {
   const BUILTINS = new Set(['printf', 'scanf']);
   const MATH_NAMES = new Set(['sin','cos','tan']);
   const math = typeof SafeMathBuiltins!=='undefined' ? SafeMathBuiltins : typeof module==='object' && module.exports && typeof require==='function' ? require('./safe-math-builtins.js') : null;
-  const FUNCTION_TYPES = new Set(['int', 'double']);
+  const FUNCTION_TYPES = new Set(['int', 'float', 'double']);
   const MAX_PARAMETERS = 4;
   const RESERVED_NAMES = new Set([...NON_CALLS, 'auto','break','continue','default','goto','register','restrict','volatile','_Atomic','_Bool','_Complex','_Generic','_Imaginary','_Noreturn','_Static_assert','_Thread_local']);
   const numericLiteral = text => /^(?:\d+\.\d*|\.\d+|\d+)$/.test(text);
@@ -35,6 +35,7 @@ const FunctionPreflight = (() => {
     const range = (start, end) => ({ start:{...start}, end:{...end} });
     const tokenRange = (start, end) => range(tokens[start].range.start, tokens[end - 1].range.end);
     const raw = (start, end) => start < end ? source.slice(tokens[start].range.start.offset, tokens[end - 1].range.end.offset) : '';
+    const expressionSource=(a,b)=>typeof codeWithoutComments==='function'?codeWithoutComments(raw(a,b)):raw(a,b);
     const value = index => tokens[index]?.value;
     const identifier = index => tokens[index]?.kind === 'identifier';
     function diagnose(code, message, at, category = 'AMBIGUOUS', severity = 'error'){
@@ -199,7 +200,7 @@ const FunctionPreflight = (() => {
       if(parts.length === 1 && raw(...parts[0]) === 'void') return [];
       return parts.map(([start, end]) => {
         const values = tokens.slice(start, end).map(item => item.value);
-        const simple = FUNCTION_TYPES.has(value(start)) && (end - start === 1 || (end - start === 2 && identifier(start + 1) && !RESERVED_NAMES.has(value(start + 1))));
+        const simple = ['int','double'].includes(value(start)) && (end - start === 1 || (end - start === 2 && identifier(start + 1) && !RESERVED_NAMES.has(value(start + 1))));
         const name = simple && end - start === 2 ? value(start + 1) : null;
         return { type:simple ? value(start) : values.join(' '), name, range:start < end ? tokenRange(start, end) : tokens[h.close].range, supported:simple };
       });
@@ -236,7 +237,7 @@ const FunctionPreflight = (() => {
       }else{
         if(BUILTINS.has(h.name)) diagnose('RESERVED_IO_NAME', 'printf・scanfをユーザー関数として宣言・定義する形は対応外です。', item.headerRange, 'UNSUPPORTED');
         if(!FUNCTION_TYPES.has(h.returnType) || params.length > MAX_PARAMETERS || (params.length === 0 && raw(h.open + 1,h.close) !== 'void') || params.some(param => !param.supported || (definition && !param.name))){
-          diagnose('FUNCTION_SIGNATURE_UNSUPPORTED', '戻り型と仮引数型はint/double、仮引数は0～4個（0個はvoid単独）、定義には仮引数名が必要です。', item.headerRange, 'UNSUPPORTED');
+          diagnose('FUNCTION_SIGNATURE_UNSUPPORTED', '戻り型はint/float/double、仮引数型はint/double、仮引数は0～4個（0個はvoid単独）、定義には仮引数名が必要です。', item.headerRange, 'UNSUPPORTED');
         }
       }
       return fn;
@@ -307,7 +308,7 @@ const FunctionPreflight = (() => {
       }
       // トークン境界で形を限定し、本文の式も実行せずに検査します。
       function supportedFor(index, start){
-        if(!allowSubfunctionFor || index!==start || parents[index]!==open ||
+        if(!allowSubfunctionFor || index!==start ||
           value(index+1)!=='(' || typeof parseForHeader!=='function' ||
           typeof parseFunctionForStatement!=='function' || typeof codeWithoutComments!=='function') return false;
         const blockOpen=pairs.get(index+1)+1;
@@ -323,6 +324,7 @@ const FunctionPreflight = (() => {
           if(['{','}','[',']'].includes(value(token))) return false;
           if(value(token)!==';') continue;
           const statement=parseFunctionForStatement(codeWithoutComments(raw(first,token+1)));
+          if(typeof parseScanfStatement==='function' && parseScanfStatement(codeWithoutComments(raw(first,token+1)))){first=token+1;continue;}
           if(!statement || TYPES.has(statement.name) || NON_CALLS.has(statement.name) ||
             statement.kind==='assign' && !inspectConditionalExpressionSyntax(statement.expr)) return false;
           first=token+1;
@@ -333,12 +335,12 @@ const FunctionPreflight = (() => {
         // Locate the existing expression context, never evaluate an argument.
         for(let parent=parents[index];parent>=0 && parent!==open;parent=parents[parent]){
           if(value(parent)==='[')return false;
-          if(value(parent)==='(' && ['printf','if','while','for','scanf'].includes(value(parent-1))){
+          if(value(parent)==='(' && (['printf','if','while','for','scanf'].includes(value(parent-1)) || byName.has(value(parent-1)))){
             const owner=value(parent-1),end=pairs.get(parent);
             if(owner==='for' || owner==='scanf')return false;
-            const spans=owner==='printf'?split(parent+1,end):[[parent+1,end]];
+            const spans=owner==='printf'||byName.has(owner)?split(parent+1,end):[[parent+1,end]];
             const span=spans.find(([a,b])=>a<=index&&index<b);
-            return !!span && inspectConditionalExpressionSyntax(raw(span[0],span[1]),true);
+            return !!span && inspectConditionalExpressionSyntax(expressionSource(span[0],span[1]),true);
           }
         }
         const curly=enclosingCurly(index);let start=index,end=index;
@@ -387,7 +389,7 @@ const FunctionPreflight = (() => {
               if(fn.name !== 'main' && value(a + 1) === '[') diagnose('SUBFUNCTION_ARRAY_UNSUPPORTED', 'サブ関数内の配列宣言は初期実行範囲外です。', tokens[a].range, 'UNSUPPORTED');
             }
             if(value(index + 1) === '*' || value(index + 1) === '(') diagnose('LOCAL_POINTER_UNSUPPORTED', 'ポインタまたは複雑な局所宣言は初期範囲外です。', tokens[index].range, 'UNSUPPORTED');
-            if(fn.name !== 'main' && !FUNCTION_TYPES.has(ch)) diagnose('SUBFUNCTION_DECLARATION_UNSUPPORTED', 'サブ関数の局所宣言はint/doubleスカラーだけです。修飾子等を含む宣言は対応外です。', tokens[index].range, 'UNSUPPORTED');
+            if(fn.name !== 'main' && !['int','double'].includes(ch)) diagnose('SUBFUNCTION_DECLARATION_UNSUPPORTED', 'サブ関数の局所宣言はint/doubleスカラーだけです。修飾子等を含む宣言は対応外です。', tokens[index].range, 'UNSUPPORTED');
           }
         }
         if(['if', 'else', 'return', 'for', 'while', 'switch', 'do'].includes(ch)){
@@ -405,14 +407,20 @@ const FunctionPreflight = (() => {
             if(value(end) === ';') end++;
           }
           fn.structures.push({ kind:ch, keywordRange:tokens[index].range, range:tokenRange(index, end), bodyRange:block });
-          if(fn.name !== 'main' && ['for', 'while', 'switch', 'do'].includes(ch) &&
-            !(ch==='for' && supportedFor(index,start))) diagnose('FUNCTION_CONTROL_UNSUPPORTED', 'サブ関数内のループ等は初期実行範囲外です。', tokens[index].range, 'UNSUPPORTED');
+          const withinDo = fn.structures.some(item=>item.kind==='do' && item.bodyRange &&
+            item.bodyRange.start.offset<tokens[index].range.start.offset &&
+            item.bodyRange.end.offset>=tokens[index].range.start.offset);
+          const doTail = ch==='while' && (value(index-1)==='}' && value(pairs.get(index-1)-1)==='do');
+          const hasDoChild = ch==='for' && block && tokens.some(t=>t.value==='do' &&
+            t.range.start.offset>block.start.offset && t.range.end.offset<block.end.offset);
+          if(fn.name !== 'main' && (ch==='switch' || ch==='while' && !withinDo && !doTail ||
+            ch==='for' && !(allowSubfunctionFor && (withinDo || hasDoChild || supportedFor(index,start))))) diagnose('FUNCTION_CONTROL_UNSUPPORTED', 'サブ関数内のループ等は初期実行範囲外です。', tokens[index].range, 'UNSUPPORTED');
         }
         if(ch === ';' && parents[index] === curly) statementStarts.set(curly, index + 1);
       }
 
       for(let index = open + 1; index < close; index++){
-        const castOperand = value(index-3) === '(' && ['int','double'].includes(value(index-2)) && value(index-1) === ')';
+        const castOperand = value(index-3) === '(' && FUNCTION_TYPES.has(value(index-2)) && value(index-1) === ')';
         if(value(index) === '(' && [')', ']'].includes(value(index - 1)) && !castOperand){
           diagnose('INDIRECT_CALL_UNSUPPORTED', '間接的な関数呼出らしい構造は対応外です。', tokens[index].range, 'UNSUPPORTED');
         }
@@ -430,13 +438,12 @@ const FunctionPreflight = (() => {
           if(args.length!==1 || args.some(([a,b])=>a===b))diagnose('MATH_ARGUMENT_COUNT','sin/cos/tanの引数は数値式1個だけです。',at,'UNSUPPORTED');
           else if(typeof inspectConditionalExpressionSyntax!=='function')diagnose('MATH_SYNTAX_UNAVAILABLE','数学式の共有構文検査を利用できません。構造だけから実行可能とは判定しません。',at,'UNSUPPORTED');
           else{
-            const argument=raw(args[0][0],args[0][1]),comparison=findComparison(stripWrappingParentheses(argument));
+            const argument=expressionSource(args[0][0],args[0][1]),comparison=findComparison(stripWrappingParentheses(argument));
             if(!comparison.ok || comparison.comparison || !inspectConditionalExpressionSyntax(argument,true) || !inspectMathContainer(index))diagnose('MATH_ARGUMENT_SYNTAX','数学関数の引数式または使用文脈が不正・未対応です。',at,'UNSUPPORTED');
           }
           continue;
         }
         if(BUILTINS.has(callee) && !byName.has(callee)){
-          if(fn.name !== 'main' && callee === 'scanf') diagnose('SUBFUNCTION_INPUT_UNSUPPORTED', 'サブ関数内scanfは初期実行範囲外です。', tokenRange(index, callEnd + 1), 'UNSUPPORTED');
           if(fn.name !== 'main' && callee === 'printf') diagnose('SUBFUNCTION_OUTPUT_UNSUPPORTED', 'サブ関数内printfは実行範囲外です。', tokenRange(index, callEnd + 1), 'UNSUPPORTED');
           continue;
         }
@@ -473,14 +480,17 @@ const FunctionPreflight = (() => {
         if(simple){
           call.assignmentTarget = value(start);
           const declared = locals.findLast(local => local.name === call.assignmentTarget && local.position < start && local.scope === open);
-          if(!declared || !FUNCTION_TYPES.has(declared.type) || !declared.scalar) diagnose('ASSIGNMENT_TARGET_UNSUPPORTED', '呼出結果の代入先は、main直下で先に宣言されたint/doubleスカラーに限定します。', call.range, 'UNSUPPORTED');
+          if(!declared || !FUNCTION_TYPES.has(declared.type) || !declared.scalar) diagnose('ASSIGNMENT_TARGET_UNSUPPORTED', '呼出結果の代入先は、main直下で先に宣言されたint/float/doubleスカラーに限定します。', call.range, 'UNSUPPORTED');
           else call.directMainAssignment = true;
         }else diagnose(fn.name === callee ? 'RECURSION_UNSUPPORTED' : fn.name !== 'main' ? 'SUBFUNCTION_CALL_UNSUPPORTED' : 'CALL_CONTEXT_UNSUPPORTED', '呼出はmain直下の既存int変数への単純な戻り値代入だけを初期対象にします。', call.range, 'UNSUPPORTED');
         for(const [a, b] of args){
+          const expr=expressionSource(a,b);
+          const castArgument=typeof containsExplicitCastCandidate==='function' && containsExplicitCastCandidate(expr) &&
+            inspectConditionalExpressionSyntax(expr);
           const literal = index => tokens[index]?.kind === 'number' && numericLiteral(value(index));
-          if(!(b - a === 1 && ((identifier(a) && !NON_CALLS.has(value(a))) || literal(a))) &&
+          if(!castArgument && !(b - a === 1 && ((identifier(a) && !NON_CALLS.has(value(a))) || literal(a))) &&
              !(b - a === 2 && ['+', '-'].includes(value(a)) && literal(a + 1))){
-            diagnose('ARGUMENT_FORM_UNSUPPORTED', '実引数はスカラー名または10進整数/小数リテラルだけです。配列・アドレス・式・入れ子呼出等は実行しません。', call.range, 'UNSUPPORTED');
+            diagnose('ARGUMENT_FORM_UNSUPPORTED', '実引数にはスカラー名、10進数リテラル、対応するキャスト式を使えます。', call.range, 'UNSUPPORTED');
           }
         }
       }

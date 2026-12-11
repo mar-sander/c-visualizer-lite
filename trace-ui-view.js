@@ -63,7 +63,7 @@ const TraceTableView = (() => {
 
   function whileDecisionNote(row){
     if(row.source.kind === 'do-while'){
-      return row.next === 'limit' ? '後判定で上限停止' : row.condition ? '次の反復へ' : '本体実行後に終了';
+      return row.end==='break' ? 'breakで終了' : row.next === 'limit' ? '後判定で上限停止' : row.condition ? '次の反復へ' : '本体実行後に終了';
     }
     if(!row.condition) return '本体未実行';
     if(row.next==='limit') return '上限で停止・本体未実行';
@@ -150,8 +150,10 @@ const TraceTableView = (() => {
     const partial=!view.model.info.coverage.complete && !visit.exit;
     const iterations=(partial?'記録内 ':'')+visit.iterations+'回反復';
     const returned=visit.callReturn==null?'':'　戻り値 '+visit.callReturn;
-    label.append(el('span','','LOOP '+digits(visit.number)+'　'+visit.header+'行目'),
-      el('small','',visit.callLabel+'・'+visit.call.id+'回目'),el('small','',iterations+returned));
+    const heading=visit.kind==='do-while'?'DO-WHILE':visit.kind==='while'?'WHILE':'LOOP';
+    const context=visit.call ? visit.callLabel+'・'+visit.call.id+'回目' : visit.callLabel;
+    label.append(el('span','',heading+' '+digits(visit.number)+'　'+visit.header+'行目'),
+      el('small','',context),el('small','',iterations+returned));
     return disclosure(view,label,()=>renderVisit(view,visit),state.open.has(visit.id),expanded=>{
       if(expanded) state.open.add(visit.id);
       else state.open.delete(visit.id);
@@ -226,7 +228,7 @@ const TraceTableView = (() => {
       for(const row of page.rows){
         const tr=el('tr');
         tr.dataset.seq=row.seq;
-        tr.dataset.result=row.condition?'yes':'no';
+        tr.dataset.result=row.condition===null?'not-evaluated':row.condition?'yes':'no';
         const key=el('th','trace-value',visit.control?TraceNotebook.text(row.conditionAt[visit.control]):String(row.candidate));
         key.scope='row';
         const condition=el('td','trace-condition',row.expression);
@@ -235,7 +237,7 @@ const TraceTableView = (() => {
           if(isWhile) condition.setAttribute('aria-label',row.originalExpression+'。評価結果 '+row.expression);
         }
         const decision=el('td','trace-decision');
-        decision.append(el('span','trace-choice',row.condition?'YES':'NO'));
+        decision.append(el('span','trace-choice',row.condition===null?'—':row.condition?'YES':'NO'));
         if(isWhile){
           const note=whileDecisionNote(row);
           if(note) decision.append(el('small','trace-cell-note',note));
@@ -313,7 +315,7 @@ const TraceTableView = (() => {
     }
     const visits=el('div','trace-root-list');
     let state;
-    if(model.roots[0].call){
+    if(model.roots.some(visit=>visit.call)){
       if(!functionDisclosureStates.has(record)) functionDisclosureStates.set(record,{open:new Set(),visible:3});
       state=functionDisclosureStates.get(record);
     }

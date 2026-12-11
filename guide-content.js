@@ -79,8 +79,8 @@ int main(void){
 <h4>TRACE TABLE</h4>
 <p>繰り返し処理における変数の値や条件判定を、表形式で確認できます。</p>
 <p>反復ごとの変化を比較することで、繰り返し処理の仕組みを理解しやすくなります。</p>
-<p>最後に条件が成立しなかった行では、ループ本体の処理は行われません。</p>
-<p>対応するサブ関数内のfor文は、関数の呼び出しごとに確認できます。</p>
+<p>for・whileでは、条件が不成立ならその回の本体に入りません。do-whileでは、本体を実行した直後の値で条件を判定します。</p>
+<p>サブ関数内の対応するループは、関数の呼び出しごとに確認できます。</p>
 <h4>Function Assist</h4>
 <p>対応するサブ関数を使用したプログラムの処理を確認するための機能です。</p>
 <p>確認画面から処理を進めることで、引数・関数内の変数・戻り値などの流れを追うことができます。</p>
@@ -196,8 +196,8 @@ char c = 'A';</code></pre>
 sum += 3;
 sum -= i;</code></pre>
 <p>変数を右辺に記述する場合は、宣言・初期化されている必要があります。</p>
-<p><strong>明示的な型変換</strong>　通常解析の対応する算術式で <code>(int)</code>・<code>(double)</code>・<code>(float)</code> を使えます。<code>(float)</code> は値を単精度に丸めます。配列添字やサブ関数の実引数では使えません。Function Assistでは今回追加の <code>(float)</code> は対象外です。</p>
-<p><strong>三角関数</strong>　<code>#include &lt;math.h&gt;</code> を指定し、<code>sin</code>・<code>cos</code>・<code>tan</code> にラジアンの数値引数を1つ渡します。対応する式が対象です。配列添字、for文のヘッダー、サブ関数の実引数では使えません。</p>
+<p><strong>明示的な型変換</strong>　対応する式で <code>(int)</code>・<code>(float)</code>・<code>(double)</code> を使えます。<code>(float)a / b</code> はaを先に単精度へ変換し、<code>(float)(a / b)</code> は括弧内を先に計算します。aとbがintなら、後者では先に整数除算を行います。添字式の結果はintにしてください。サブ関数の対応する実引数や戻り値にも使えます。</p>
+<p><strong>三角関数</strong>　<code>#include &lt;math.h&gt;</code> を指定し、<code>sin</code>・<code>cos</code>・<code>tan</code> にラジアンの数値引数を1つ渡します。<code>sin((float)1)</code> のように引数をキャストできます。配列添字とfor文のヘッダーでの数学組込は対象外です。</p>
 <p><strong>複合代入</strong>　通常解析では、main関数直下や対応する分岐・ループ内、forの更新節で、数値または初期化済みスカラー変数を右辺にできます。Function Assistではサブ関数直下forの直接の本体が対象です。そのforの更新節では数値リテラルを使います。</p>
 <p>記述例（抜粋）</p>
 <pre tabindex="0" aria-label="コード例"><code>#include &lt;math.h&gt;
@@ -220,11 +220,10 @@ double x = sin(0.0);</code></pre>
 <tr><td>char</td><td>%c</td><td>%c</td></tr>
 </tbody></table></div>
 <p>printfでは、%.2fによる小数点以下の桁数指定や、%4dによる整数の最小表示幅の指定にも対応しています。</p>
-<p>通常解析のscanfは、main関数直下と、main直下のdo-whileの本体直下で、1変数ずつ入力する形式が対象です。do-whileで同じscanfに再到達したら、前の入力行を残して次の値を入力します。</p>
-<p>Function Assistでは、main関数直下のint型変数に対する%dの入力が対象です。</p>
+<p>scanfは、main直下、対応する分岐・ループ、Function Assistのサブ関数で使用できます。同じscanfに再到達した場合は、入力済みの行を残して次の値を1行追加します。選ばれなかった分岐では入力を使いません。</p>
 <p>%cによる入力では、対応する半角文字を1文字入力してください。</p>
 <p><strong>通常解析</strong>　1回のscanfに書式指定子1個とスカラー変数1個を指定します。配列要素への入力は対象外です。</p>
-<p><strong>Function Assist</strong>　サブ関数内での入出力は対象外です。main関数の対応する入出力を使います。</p>
+<p><strong>Function Assist</strong>　サブ関数内では宣言済みint型とdouble型の変数に入力できます。printfはmain関数で使います。</p>
 <p>記述例（抜粋）</p>
 <pre tabindex="0" aria-label="コード例"><code>scanf("%d", &amp;n);
 printf("%4d\\n", n);</code></pre>
@@ -240,7 +239,7 @@ printf("%4d\\n", n);</code></pre>
   <li>else if</li>
 </ul>
 <p><strong>通常解析</strong>　波括弧付きの分岐が対象です。条件の比較と各分岐内の文にも対応範囲があります。</p>
-<p><strong>Function Assist</strong>　サブ関数内の分岐では、対応する直下のif～elseの両枝で値を返す形式が対象です。通常解析のelse ifと同じ範囲ではありません。</p>
+<p><strong>Function Assist</strong>　対応する波括弧付きのif、else if、elseで、条件に応じた入力・処理・戻り値を確認できます。</p>
 <p>記述例（抜粋）</p>
 <pre tabindex="0" aria-label="コード例"><code>if(n &gt; 0){
     n = n - 1;
@@ -252,11 +251,11 @@ printf("%4d\\n", n);</code></pre>
 <details>
 <summary>繰り返し処理<code class="guide-syntax-example">for · while · do-while · break</code></summary>
 <div class="guide-syntax-body">
-<p>for文・while文・main関数直下のdo-while文に対応しています。<code>do { … } while (条件);</code> は本体を先に実行し、末尾で条件を判定します。TRACE TABLEでは本体実行後の判定時点を反復ごとに表示します。対応するbreakでは末尾の条件を判定せずに終了します。</p>
+<p>for文、while文、do-while文に対応しています。do-whileは対応する分岐やループの中にも書けます。<code>do { … } while (条件);</code> は本体を先に実行し、末尾で条件を判定します。TRACE TABLEでは本体実行後の判定時点を反復ごとに表示します。対応するbreakでは末尾の条件を判定せずに終了します。</p>
 <p>対応する形式の入れ子になったfor文は、最大3階層まで使用できます。</p>
 <p>ループの記述形式や、内部に記述する構文によって制限があります。</p>
-<p><strong>通常解析</strong>　forの制御変数は先にint型で宣言します。対応するfor・while本体やその分岐で単独の <code>break;</code> を使うと、最も内側の繰り返しを抜けます。</p>
-<p><strong>Function Assist</strong>　サブ関数直下にある対応するforが対象です。ループ内の分岐、入れ子のループ、breakは対象外です。</p>
+<p><strong>通常解析</strong>　forの制御変数は先にint型で宣言します。対応するループ本体やその分岐で単独の <code>break;</code> を使うと、最も内側の繰り返しを抜けます。</p>
+<p><strong>Function Assist</strong>　サブ関数内に対応するfor・do-whileを記述できます。do-whileの中では対応するif・for・while・do-whileとbreakを使えます。</p>
 <p>記述例（抜粋）</p>
 <pre tabindex="0" aria-label="コード例"><code>while(i &lt; 5){
     if(i == 2){
@@ -281,13 +280,13 @@ a[i + 1] = a[i] + 1;</code></pre>
 </div>
 </details>
 <details>
-<summary>サブ関数<code class="guide-syntax-example">int / double · 戻り値 · for</code></summary>
+<summary>サブ関数<code class="guide-syntax-example">実引数 · 戻り値 · do-while</code></summary>
 <div class="guide-syntax-body">
 <p>Function Assistを使用することで、対応する形式のサブ関数を実行できます。</p>
-<p>対応する引数・戻り値の型は、intおよびdoubleです。</p>
-<p>対応するサブ関数直下のfor文も使用できます。</p>
+<p>仮引数はintまたはdouble、戻り値はint、float、doubleに対応します。</p>
+<p>実引数には対応するスカラー名、10進リテラル、キャスト式を使えます。</p>
 <p>通常解析とは異なる制限があるため、「未対応構文・制限事項」も併せてご確認ください。</p>
-<p><strong>Function Assist</strong>　仮引数は0～4個で、引数なしは <code>(void)</code> を使います。main関数直下の宣言済みint型またはdouble型変数で戻り値を受け取ります。対応するサブ関数直下のforの直接の本体には、既存スカラーへの単独更新・算術代入を記述できます。途中returnは対象外です。</p>
+<p><strong>Function Assist</strong>　仮引数は0～4個で、引数なしは <code>(void)</code> を使います。main関数直下の宣言済みint型、float型、double型の変数で戻り値を受け取ります。</p>
 <p>記述例（抜粋）</p>
 <pre tabindex="0" aria-label="コード例"><code>result = twice(n);</code></pre>
 </div>
@@ -299,7 +298,7 @@ a[i + 1] = a[i] + 1;</code></pre>
 <h4>主な未対応構文</h4>
 <ul>
   <li>switch文</li>
-  <li>do-whileの入れ子、Function Assist内のdo-while、do-while内でも分岐内に置くscanf</li>
+  <li>波括弧を省略した制御構造、制御構造の中での局所変数宣言</li>
   <li>continue文</li>
   <li>論理演算子（&amp;&amp;、||、!）</li>
   <li>ポインタ演算</li>
@@ -323,8 +322,8 @@ a[i + 1] = a[i] + 1;</code></pre>
 <p>ループ本体で変数を右辺とする+=や-=が使用できる場合でも、for文の更新部分では、対応する数値リテラルなどの記述形式に限られます。</p>
 <h4>実行回数・記録量の制限</h4>
 <p>過度な処理による動作停止を防ぐため、繰り返し回数や実行記録量に安全上限を設けています。</p>
-<p>通常解析では、for文はソースコード上のfor文ごとに累計500回、while文は500回が目安です。</p>
-<p>通常解析には圧縮前STEP 5,000件など、記録量にも上限があります。Function Assistではforの反復500回、動的処理5,000回、関数呼び出し100回、STEP 5,000件などの上限を設けています。</p>
+<p>通常解析では、for文はソースコード上のfor文ごとに累計500回、while文とdo-while文は各実行で500回が上限です。</p>
+<p>通常解析には圧縮前STEP 5,000件など、記録量にも上限があります。Function Assistではループごとに累計500回、動的処理5,000回、関数呼び出し100回、STEP 5,000件などの上限を設けています。</p>
 <p>説明表示の省略と、処理そのものの停止は異なります。停止を示す診断が表示された場合は、実行が正常に完了した結果と区別してください。</p>
 <h4>うまく動かないとき</h4>
 <p><strong>入力待ちのまま進まない</strong></p>

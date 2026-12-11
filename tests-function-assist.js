@@ -131,10 +131,16 @@ const FunctionAssistTests = (() => {
       eq(w.eval('finalState.variables'),[['s','7']]);eq(history().length,1);eq(history()[0].kind,'result');
       eq(w.__assistCounts.normal,0);
     });
-    await record('サブ関数内scanfは事前拒否・実行履歴ゼロ',async()=>{
-      await start(textbook.replace('wa = a + b;','scanf("%d", &wa);'));run();
-      assert(!yes());assert(w.document.querySelector('.function-assist-diagnostic'));
-      eq(w.__assistCounts,{normal:0,confirmed:0});eq(history().length,0);
+    await record('サブ関数内scanfは入力待機し、完了後に履歴を1件保存',async()=>{
+      await start(textbook.replace('wa = a + b;','scanf("%d", &wa);'));run();yes().click();
+      await wait(()=>w.eval('functionAssistAttempt?.status === "WAITING_FUNCTION"'));
+      eq(w.eval('functionAssistAttempt.lastWaiting.inputRequest.target'),'wa');
+      eq(history().length,0);eq(w.__assistCounts,{normal:0,confirmed:1});
+      w.eval("scanfInput.value='9';scanfInput.dispatchEvent(new Event('input',{bubbles:true}));executeCode('input');");
+      await wait(()=>!!w.document.querySelector('.result-flow-button'));
+      eq(w.eval('finalState.output'),'s = 9\n');
+      eq(w.document.querySelector('.result-value .input-notation-value').textContent,'9');
+      eq(history().length,1);eq(history()[0].output,'s = 9\n');
     });
     await record('失敗の原因行と呼出元・赤強調一致',async()=>{await start(textbook.replace('wa = a + b;','wa = a / (b-b);'));run();yes().click();assert(w.document.getElementById('flow-content').textContent.includes('呼出元：6行目'));assert(w.eval('errorLines.has(12)'));});
     await record('教材06(2)全体は入力済みで正常完了・分岐return',async()=>{

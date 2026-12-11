@@ -46,10 +46,10 @@
   bad.push({name:'余分な閉じ波括弧',marked:main('int x=1;')+'\n@error }',text:'波かっこ'});
   bad.push({name:'次行mainの閉じ波括弧不足',marked:'#include <stdio.h>\nint main(void)\n@error {\nreturn 0;',text:'波かっこ'});
   add('分岐内宣言', 'int x=0;\nif(x==0){\n@error int y=1;\n}', '宣言');
-  add('入れ子ifの本文', 'int x=0;\nif(x==0){\nif(x==0){\n@error scanf("%d",&x);\n}\n}', 'scanf');
+  add('入れ子ifの本文', 'int x=0;\nif(x==0){\nif(x==0){\n@error scanf("%d",x);\n}\n}', 'scanf');
   add('入れ子ifのヘッダ', 'int x=0;\nif(x==0){\n@error if(x==0)\nx=1;\n}', '波かっこ');
   add('3階層ifの限界', 'int x=0;\nif(x==0){\nif(x==0){\n@error if(x==0){\nx=1;\n}\n}\n}', '3階層');
-  add('未選択else側の未対応文', 'int x=0;\nif(x==0){\nx=1;\n}else{\n@error scanf("%d",&x);\n}', 'scanf', {variables:[['x','0']]});
+  add('未選択else側の未対応文', 'int x=0;\nif(x==0){\nx=1;\n}else{\n@error scanf("%d",x);\n}', 'scanf', {variables:[['x','0']]});
   add('else ifヘッダの構文', 'int x=0;\nif(x==1){\nx=1;\n@error }else if(x+){\nx=2;\n}', '構文', {variables:[['x','0']]});
   add('else if本文の構文', 'int x=0;\nif(x==1){\nx=1;\n}else if(x==0){\n@error x=2+;\n}', '構文');
   add('未選択の先頭if条件の構文', 'int x=0;\n@error if(x+){\nx=1;\n}else if(x==0){\nx=2;\n}', '構文');
@@ -69,13 +69,13 @@
     const opts = { variables:[['i','9']], noExecutionFrom:5, stopLine:5 };
     const wrap = body => 'int i=9;\n'+header+'\n'+body+'\n}\nprintf("WRONG");';
     for(const [label,body,text] of [
-      ['scanf','@error scanf("%d",&i);','scanf'],
+      ['scanf','@error scanf("%d",i);','scanf'],
       ['宣言','@error int k=1;','宣言'],
       ['continue','@error continue;','未対応'],
       ['複数文','@error i=1;i=2;','改行'],
       ['本文のセミコロン不足','@error i=1','未対応'],
       ['returnのセミコロン不足','@error return 0','未対応'],
-      ['入れ子ifのscanf','if(i==0){\n@error scanf("%d",&i);\n}','scanf'],
+      ['入れ子ifのscanf','if(i==0){\n@error scanf("%d",i);\n}','scanf'],
       ['入れ子ifの更新の演算式右辺','if(i==0){\n@error i += i + 1;\n}','更新'],
       ['printfの形','@error printf("ok",);','printf']
     ]) add(loop+'内 '+label,wrap(body),text,opts);
@@ -85,8 +85,8 @@
   add('孫forヘッダ', 'int i=9,j=8,k=7;\nfor(i=0;i<1;i++){\nfor(j=0;j<1;j++){\n@error for(k=0;k<1;){\nprintf("%d",k);\n}\n}\n}', '省略', {variables:[['i','9'],['j','8'],['k','7']],noExecutionFrom:5,stopLine:5});
   add('4階層forの限界', 'int i=9,j=8,k=7,m=6;\nfor(i=0;i<1;i++){\nfor(j=0;j<1;j++){\nfor(k=0;k<1;k++){\n@error for(m=0;m<1;m++){\nprintf("%d",m);\n}\n}\n}\n}', '最大3階層');
   add('子for内の不正な配列添字式', 'int i=9,j=8,a[2]={1,2};\nfor(i=0;i<1;i++){\nfor(j=0;j<1;j++){\n@error a[j+]=3;\n}\n}', '未対応');
-  add('構造拒否を本文実行時エラーより先に診断', 'int i=9;\nfor(i=0;i<1;i++){\ni=1/0;\n@error scanf("%d",&i);\nbreak;\n}', 'scanf', {variables:[['i','9']],noExecutionFrom:5,stopLine:5});
-  add('停止後の独立エラーを実行しない', 'int i=9;\nfor(i=0;i<1;i++){\n@error scanf("%d",&i);\nbreak;\n}\nprintf("%d",missing);', 'scanf');
+  add('構造拒否を本文実行時エラーより先に診断', 'int i=9;\nfor(i=0;i<1;i++){\ni=1/0;\n@error scanf("%d",i);\nbreak;\n}', 'scanf', {variables:[['i','9']],noExecutionFrom:5,stopLine:5});
+  add('停止後の独立エラーを実行しない', 'int i=9;\nfor(i=0;i<1;i++){\n@error scanf("%d",i);\nbreak;\n}\nprintf("%d",missing);', 'scanf');
   add('子for実行時の配列範囲外', 'int i=0,j=0,a[1]={8};\nfor(i=0;i<1;i++){\nfor(j=0;j<1;j++){\n@error a[0]=a[1];\n}\n}', '存在しません');
   add('forの更新時エラーはヘッダ行', 'int i=0;\n@error for(i=0;i<1;i+=missing){\nprintf("%d",i);\n}', '宣言');
   bad.push({name:'複数の独立したエラーを行順に表示',marked:main('int x=0;\n@error x=1/0;\nprintf("%d",missing);'),text:'0で割',lineSet:[5,6]});
