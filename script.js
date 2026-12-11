@@ -1241,6 +1241,10 @@ function expressionMetadata(result){
   return {...(result.castConversions?.length?{castConversions:result.castConversions}:{}),...(result.mathCalls?.length?{mathCalls:result.mathCalls}:{})};
 }
 const EXPLICIT_CAST_LIMITS = Object.freeze({characters:2048,tokens:256,depth:32});
+let normalFloatCastEnabled = false;
+function isExplicitCastType(type){
+  return type === 'int' || type === 'double' || type === 'float' && normalFloatCastEnabled;
+}
 function hasExplicitCastTokens(tokens){
   return tokens.some((token,index) => token === '(' && C_SYNTAX_TYPES.has(tokens[index+1]));
 }
@@ -1385,7 +1389,7 @@ function evaluateArithmeticExpression(expr, variables, resolveArrayAccess = null
       mathCalls.push({name:token,argumentExpression:tokens.slice(argumentStart,argumentEnd).join(' '),argumentType:argument.type,argumentValue:argument.value,argumentDisplay:displayScalarValue(argument.value,argument.type),argumentDouble:converted.value,result:evaluated.value,resultType:'double',resultDisplay:displayScalarValue(evaluated.value,'double')});
       return {ok:true,value:evaluated.value,type:'double',readable:`${token}(${argument.readable})`};
     }
-    if(token === '(' && ['int','double'].includes(peek()) && tokens[pos+1] === ')'){
+    if(token === '(' && isExplicitCastType(peek()) && tokens[pos+1] === ')'){
       const targetType=consume();consume();
       const operand=parseFactor();if(!operand.ok)return operand;
       const converted=convertScalarValue(operand.value,targetType);if(!converted.ok)return converted;
@@ -1592,7 +1596,7 @@ function inspectConditionalExpressionSyntax(expression, allowArrays = false){
         return valid && tokens[position++]===')';
       }
       if(token === '('){
-        if(['int','double'].includes(tokens[position]) && tokens[position+1] === ')'){
+        if(isExplicitCastType(tokens[position]) && tokens[position+1] === ')'){
           position+=2;return factor();
         }
         if(!sum() || tokens[position++] !== ')') return false;
@@ -1953,7 +1957,13 @@ class NormalRecordingFault extends Error {
   }
 }
 function visualizeCode(trace = null){
-  return SafeMathBuiltins.withBudget(trace ? () => visualizeCodeUnchecked(trace) : visualizeCodeUnchecked);
+  const previous = normalFloatCastEnabled;
+  normalFloatCastEnabled = true;
+  try{
+    return SafeMathBuiltins.withBudget(trace ? () => visualizeCodeUnchecked(trace) : visualizeCodeUnchecked);
+  }finally{
+    normalFloatCastEnabled = previous;
+  }
 }
 function visualizeCodeUnchecked(trace = null){
   window.cVisualizerLiteResult = null;
@@ -2410,7 +2420,7 @@ function visualizeCodeUnchecked(trace = null){
     const rawTrimmed = rawLine.trim();
     const trimmed = executableLines[index].trim();
     const insideLoop = insideFor || insideWhile;
-    const loopLabel = insideWhile ? 'while文' : 'for文';
+    const loopLabel = loopControl?.kind === 'do-while' ? 'do-while文' : insideWhile ? 'while文' : 'for文';
 
     if(trimmed === ''){
       const message = rawTrimmed === ''
@@ -2435,7 +2445,8 @@ function visualizeCodeUnchecked(trace = null){
       const reason = conditions.length ? conditions.map(item =>
         `条件 ${item.condition} が${item.result ? '成立' : '不成立'}（${item.selected}側）`).join('、') : '本体内のbreakに到達';
       const skipped = loopControl.kind === 'for' ? '残りの本体と、このforの更新式は実行しません。'
-        : '残りの本体と、このwhileの次の条件判定は実行しません。';
+        : loopControl.kind === 'do-while' ? '残りの本体と、このdo-whileの後判定は実行しません。'
+          : '残りの本体と、このwhileの次の条件判定は実行しません。';
       const message = `${escapeHtml(reason)}。breakを実行しました。${loopControl.headerLineNo}～${loopControl.endLineNo}行目の${loopControl.kind}だけを終了し、${loopControl.nextLineNo}行目以降へ進みます。${skipped}`;
       addAnalysis(analysis, lineNo, message);
       addStepWithExtra({stepKind:'loop-break', breakDecision:{...loopControl, conditions, breakLineNo:lineNo,exitReason:'break', skipsUpdate:loopControl.kind === 'for', skipsNextCondition:true}}, lineNo, message);
@@ -2667,7 +2678,7 @@ function visualizeCodeUnchecked(trace = null){
     }
 
     const hasScanfCall = /^scanf\b/.test(structuralCode) || /\bscanf\s*\(/.test(structuralCode);
-    if(insideLoop && hasScanfCall){
+    if(insideLoop && hasScanfCall && (insideIf || loopControl?.kind !== 'do-while')){
       addAnalysis(analysis, lineNo, `${loopLabel}の本体内でscanfを使う形は現在未対応です。`);
       addHint(hints, lineNo, `${loopLabel}内のscanfは未対応`, '現在のVisualizerでは、scanfはmain直下に置く場合だけ実行できます。');
       warningLines.add(lineNo);
@@ -4151,11 +4162,13 @@ function visualizeCodeUnchecked(trace = null){
   }
 
   // main直下whileの本体全体を、最初の条件判定より前に検査します。
-  function inspectSupportedWhile(startIndex){
-    const range = findUnsupportedControlRange(startIndex);
+  function inspectSupportedWhile(startIndex, postTest = null){
+    const range = postTest || findUnsupportedControlRange(startIndex);
     const safeEndIndex = Math.min(range.endIndex, Math.max(startIndex, executionEndIndex - 1));
     const structuralCode = codeOutsideStringAndLineComment(executableLines[startIndex]).trim();
-    const header = parseWhileHeader(structuralCode);
+    const header = postTest ? {ok:true, condition:postTest.condition} : parseWhileHeader(structuralCode);
+    const bodyStartIndex = postTest?.bodyStartIndex ?? startIndex + 1;
+    const bodyEndIndex = postTest?.bodyEndIndex ?? safeEndIndex;
     const bodyItems = [];
 
     function failure(message, title = 'while文は未対応', causeIndex = startIndex){
@@ -4232,7 +4245,7 @@ function visualizeCodeUnchecked(trace = null){
       return { ok:true };
     }
 
-    for(let index = startIndex + 1; index < safeEndIndex; index++){
+    for(let index = bodyStartIndex; index < bodyEndIndex; index++){
       const trimmed = executableLines[index].trim();
       const structuralBodyCode = codeOutsideStringAndLineComment(executableLines[index]).trim();
       if(structuralBodyCode === ''){
@@ -4245,14 +4258,14 @@ function visualizeCodeUnchecked(trace = null){
       }
       if(/^if\b/.test(structuralBodyCode)){
         const ifNode = inspectSupportedIf(index, {
-          containerEndIndex:Math.max(index, safeEndIndex - 1),
+          containerEndIndex:Math.max(index, bodyEndIndex - 1),
           allowArrayRead:true,
           validateSimpleStatement:validateIfSimpleStatement
         });
         if(!ifNode.ok){
           return failure(ifNode.message, ifNode.title, ifNode.causeIndex);
         }
-        if(ifNode.endIndex >= safeEndIndex){
+        if(ifNode.endIndex >= bodyEndIndex){
           return failure(
             'while文内のif文の終わりを外側whileの本体内で確認できません。while文全体を実行しません。',
             'while文内ifの閉じ波かっこを確認',
@@ -4267,9 +4280,14 @@ function visualizeCodeUnchecked(trace = null){
         return failure('対応するif文を安全に確定できないelseがあります。while文全体を実行しません。', 'このelse付きif文は未対応', index);
       }
       if(/^scanf\b/.test(structuralBodyCode) || /\bscanf\s*\(/.test(structuralBodyCode)){
+        if(postTest && /^scanf\s*\(\s*"(%d|%c|%f|%lf)"\s*,\s*&\s*[A-Za-z_]\w*\s*\)\s*;$/.test(trimmed)){
+          bodyItems.push({type:'simple', index});
+          continue;
+        }
+        if(postTest) return failure('do-while本体直下のscanfには、対応する書式と1つのスカラー変数を指定してください。', 'scanfの形式を確認', index);
         return failure('while文の本体内にscanfがあります。現在のVisualizerではwhile内scanfに対応していないため、while文全体を実行しません。', 'while文内のscanfは未対応', index);
       }
-      if(/^int\b/.test(structuralBodyCode)){
+      if((postTest ? /^(?:int|float|double|char)\b/ : /^int\b/).test(structuralBodyCode)){
         return failure('while文の本体内で変数を宣言する形は現在未対応です。while文全体を実行しません。', 'while文内の変数宣言は未対応', index);
       }
       const arrayStatement = inspectLoopArrayStatement(trimmed, structuralBodyCode, 'while');
@@ -4314,8 +4332,8 @@ function visualizeCodeUnchecked(trace = null){
       ok:true,
       ...header,
       startIndex,
-      bodyStartIndex:startIndex + 1,
-      bodyEndIndex:safeEndIndex,
+      bodyStartIndex,
+      bodyEndIndex,
       bodyItems,
       endIndex:safeEndIndex
     };
@@ -4462,6 +4480,107 @@ function visualizeCodeUnchecked(trace = null){
     }
 
     return { beginIteration, finishIteration, finalize };
+  }
+
+  function inspectSupportedDoWhile(startIndex){
+    const structural = index => codeOutsideStringAndLineComment(executableLines[index] || '').trim();
+    const opener = structural(startIndex);
+    const braceIndex = opener === 'do' ? nextSignificantLine(startIndex + 1) : startIndex;
+    const fail = (causeIndex, message) => ({ok:false, causeIndex, endIndex:causeIndex, message});
+    if(braceIndex >= executionEndIndex ||
+      (braceIndex === startIndex ? !/^do\s*\{$/.test(opener) : structural(braceIndex) !== '{')){
+      return fail(startIndex, 'doの後に、本体を囲む波かっこが必要です。');
+    }
+    const block = findBracedUnsupportedBlock(braceIndex);
+    if(!block.closed || block.endIndex >= executionEndIndex){
+      return fail(startIndex, 'doの本体を閉じる波かっこを確認してください。');
+    }
+    const closer = structural(block.endIndex);
+    const endIndex = closer === '}' ? nextSignificantLine(block.endIndex + 1) : block.endIndex;
+    const ending = endIndex === block.endIndex ? closer.slice(1).trim() : structural(endIndex);
+    const tail = ending.match(/^while\s*(\(.*\))\s*;$/);
+    const condition = tail && tail[1].slice(1, -1).trim();
+    if(!closer.startsWith('}') || !condition || endIndex >= executionEndIndex ||
+       !inspectConditionalExpressionSyntax(condition)){
+      return fail(Math.min(endIndex, executionEndIndex - 1), 'do-whileの末尾に、対応する条件を使った while(条件); が必要です。');
+    }
+    return inspectSupportedWhile(startIndex, {
+      closed:true, endIndex, condition, bodyStartIndex:braceIndex + 1, bodyEndIndex:block.endIndex
+    });
+  }
+
+  function executeDoWhile(node){
+    const lineNo = node.startIndex + 1;
+    const conditionLine = node.endIndex + 1;
+    const context = loopControlContext(node, 'do-while');
+    const visit = trace?.active ? trace.beginLoop('do-while', node) : null;
+    let result;
+    function settle(status, stopIndex, stopKind, exitReason){
+      result = {status, stopIndex, stopKind, exitReason};
+      return result;
+    }
+    try{
+      for(let iteration = 1; iteration <= MAX_WHILE_ITERATIONS; iteration++){
+        trace?.body('body-enter', iteration, lineNo);
+        addStep(lineNo, 'doブロックを実行します。条件は本体の後で判定します。');
+        for(const item of node.bodyItems){
+          const index = item.index;
+          if(item.type === 'simple' && executableLines[index].trim() === '' && iteration > 1) continue;
+          const outcome = item.type === 'if'
+            ? executeIfNode(item.node, {insideWhile:true, stopOnRuntimeError:true, loopControl:context})
+            : processSimpleLine(lines[index], index, false, false, true, false, context);
+          const status = typeof outcome === 'string' ? outcome : outcome?.status;
+          if(status === 'break'){
+            result = completeLoopBreak(node, outcome);
+            return result;
+          }
+          if(status === 'program-ended') return settle('program-ended', outcome?.stopIndex ?? index);
+          if(status === 'scanf-error'){
+            return settle('scanf-stop', index, undefined, inputRequest ? 'waiting-input' : 'input-error');
+          }
+          if(['execution-error','array-error','execution-stopped'].includes(status)){
+            return settle('execution-stopped', outcome?.stopIndex ?? index, outcome?.stopKind || 'runtime-error');
+          }
+        }
+
+        trace?.body('body-end', iteration, conditionLine);
+        const evaluated = evaluateExpression(node.condition, variables, null, variableTypes);
+        if(!evaluated.ok){
+          addHint(hints, conditionLine, 'do-whileの条件を評価できません', escapeHtml(evaluated.error));
+          warningLines.add(conditionLine);
+          addStep(conditionLine, 'do-whileの後判定を評価できないため、実行を停止します。');
+          return settle('execution-stopped', node.endIndex, 'runtime-error');
+        }
+        trace?.condition(evaluated);
+        const met = evaluated.value !== 0;
+        const nextAction = met ? (iteration === MAX_WHILE_ITERATIONS ? 'limit' : 'body') : 'exit';
+        const comparison = evaluated.comparison;
+        const decision = {
+          kind:'do-while', sourceId:context.sourceId, headerLineNo:conditionLine, depth:1,
+          iteration, enteredCount:iteration, condition:node.condition, ...expressionMetadata(evaluated),
+          comparison:comparison ? {
+            left:{source:comparison.leftSource, display:comparison.leftDisplay, value:comparison.leftValue},
+            operator:comparison.operator,
+            right:{source:comparison.rightSource, display:comparison.rightDisplay, value:comparison.rightValue}
+          } : null,
+          evaluatedValue:evaluated.value, evaluatedDisplay:displayScalarValue(evaluated.value,evaluated.type),
+          result:met, nextAction
+        };
+        const explanation = 'do-whileの後判定：<code>' + escapeHtml(node.condition) + '</code>。' +
+          (met ? (nextAction === 'limit' ? '成立しましたが、安全上限のため停止します。' :
+            '成立したため、doブロックへ戻ります。') : '不成立のため、ループを終了します。');
+        addAnalysis(analysis, conditionLine, explanation);
+        addStep(conditionLine, explanation, true, [], null, null, decision);
+        if(!met) return settle('normal');
+        if(nextAction === 'limit'){
+          warningLines.add(conditionLine);
+          addHint(hints, conditionLine, '繰り返し回数が安全上限に達しました', '本体を500回実行したため、501回目に入る前に停止しました。');
+          return settle('execution-stopped', node.endIndex, 'safety-limit');
+        }
+      }
+    }finally{
+      if(visit !== null) trace.endLoop(visit, result);
+    }
   }
 
   function executeWhile(node){
@@ -5371,7 +5490,15 @@ function visualizeCodeUnchecked(trace = null){
   let executionStop = null;
   // The public direct engine API observes the same math gate as RUN routing.
   if(containsMathFunctionCandidate(code) || /^\s*#\s*include\s*<math\.h>/m.test(codeWithoutComments(code))){
-    const catalog=typeof FunctionPreflight==='undefined' ? null : FunctionPreflight.inspectFunctionStructure(code);
+    const previousFloatCast = normalFloatCastEnabled;
+    let catalog = null;
+    // Use the existing math grammar here, as RUN does before normal execution.
+    normalFloatCastEnabled = false;
+    try{
+      if(typeof FunctionPreflight !== 'undefined') catalog = FunctionPreflight.inspectFunctionStructure(code);
+    }finally{
+      normalFloatCastEnabled = previousFloatCast;
+    }
     const errors=catalog?.diagnostics.filter(d=>d.severity==='error') || [{line:1,message:'数学組込の事前検査を利用できません。'}];
     if(errors.length){
       for(const error of errors){addHint(hints,error.line,'数学組込の事前検査で停止',escapeHtml(error.message));warningLines.add(error.line);}
@@ -5417,6 +5544,34 @@ function visualizeCodeUnchecked(trace = null){
       }
 
       index = forNode.endIndex;
+      continue;
+    }
+
+    if(/^do\b/.test(structuralCode)){
+      const node = inspectSupportedDoWhile(index);
+      if(!node.ok){
+        const cause = node.causeIndex ?? index;
+        const message = node.message.replace(/(?<!do-)while文/g, 'do-while文');
+        addHint(hints, cause + 1, 'do-whileの記述を確認', message);
+        warningLines.add(cause + 1);
+        addStep(cause + 1, 'do-whileを実行できないため、処理を停止します。');
+        executionStop = {index:cause, stopKind:'structural-rejection', reason:message};
+        break;
+      }
+      const outcome = executeDoWhile(node);
+      if(outcome.status === 'program-ended'){
+        programEndIndex = outcome.stopIndex;
+        break;
+      }
+      if(outcome.status === 'scanf-stop'){
+        scanfStopIndex = outcome.stopIndex;
+        break;
+      }
+      if(outcome.status === 'execution-stopped'){
+        executionStop = {index:outcome.stopIndex, stopKind:outcome.stopKind, reason:'do-while内で実行を停止しました。'};
+        break;
+      }
+      index = node.endIndex;
       continue;
     }
 

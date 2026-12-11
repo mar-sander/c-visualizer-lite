@@ -1812,7 +1812,8 @@ function renderForDecisionStep(decision){
 // whileの値・序数・進行先は、実行器が記録した判定をそのまま表示します。
 function renderWhileDecisionStep(decision){
   const card = element('div', 'decision-card while-decision-card');
-  card.append(element('div', 'decision-context', `WHILE CONDITION · ${decision.iteration}回目の条件 · ${decision.headerLineNo}行目`));
+  const label = decision.kind === 'do-while' ? 'DO-WHILE · 後判定' : 'WHILE CONDITION';
+  card.append(element('div', 'decision-context', `${label} · ${decision.iteration}回目の条件 · ${decision.headerLineNo}行目`));
   const evaluation = element('div', 'decision-evaluation');
   const display = decision.comparison
     ? `${decision.comparison.left.display} ${decision.comparison.operator} ${decision.comparison.right.display}`
@@ -1897,7 +1898,7 @@ function renderStep(){
   }
   const decision = step.branchDecision ? renderDecisionStep(step.branchDecision)
     : step.loopDecision?.kind === 'for' ? renderForDecisionStep(step.loopDecision)
-    : step.loopDecision?.kind === 'while' ? renderWhileDecisionStep(step.loopDecision) : null;
+    : ['while','do-while'].includes(step.loopDecision?.kind) ? renderWhileDecisionStep(step.loopDecision) : null;
   const input = step.scanfInput ? element('div', 'scanf-step-input') : null;
   if(input){
     input.append(element('small', '', 'INPUT'), createInputNotation(
@@ -1906,7 +1907,7 @@ function renderStep(){
   // 判定では値が変わらないので、空の変化カードを重ねません。
   const previousVariables = new Map(activeStep > 0 ? currentSteps[activeStep - 1].variablesAtStep : []);
   const scalarChanged = step.variablesAtStep.some(([name, value]) => previousVariables.get(name) !== value);
-  const change = (isOmission || step.branchDecision || step.loopDecision?.kind === 'for' || step.loopDecision?.kind === 'while' ||
+  const change = (isOmission || step.branchDecision || ['for','while','do-while'].includes(step.loopDecision?.kind) ||
     (step.arrayViews?.length && !scalarChanged)) ? null : renderValueChange(activeStep);
   const omittedVariables = isOmission && step.arrayViews?.length ? element('div', 'value-card') : null;
   if(omittedVariables){
@@ -2211,7 +2212,7 @@ function showFailure(result){
   box.append(element('h3', '', result.executionStop?.stopKind === 'recording-budget' ? '安全上限で停止しました' : '確認が必要です'));
   for(const warning of warnings) box.append(element('p', '', warning));
   // 安全上限の実際のTRUE判定を失敗画面で示します。通常STEPや成功RESULTには進めません。
-  const limitStep = result.steps?.findLast(step => step.loopDecision?.kind === 'while' && step.loopDecision.nextAction === 'limit');
+  const limitStep = result.steps?.findLast(step => ['while','do-while'].includes(step.loopDecision?.kind) && step.loopDecision.nextAction === 'limit');
   if(limitStep) box.append(renderWhileDecisionStep(limitStep.loopDecision));
   if(result.executionStop?.stopKind === 'recording-budget'){
     const terminal = result.steps?.findLast(step=>step.stepKind === 'safety-stop');

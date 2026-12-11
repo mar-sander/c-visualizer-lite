@@ -156,6 +156,7 @@
   </div>
 
   <script src="safe-math-builtins.js"></script><script src="script.js"></script>
+  <script src="tests-do1-fixtures.js"></script>
   <script>
     function makeMainCode(body){
       return `#include <stdio.h>\n\nint main(void){\n${body}\n}`;
@@ -981,14 +982,14 @@
         expect:{ output:'1', outputExcludes:['WRONG-SWITCH'], variables:['value = 1'], warningMin:1, hintsInclude:['switch文は未対応'], executedExcludes:['value = 9;', 'value = 8;', 'printf("WRONG-SWITCH'] }
       },
       {
-        name:'do while文の本文を実行しない',
+        name:'do-whileは最初の判定が偽でも本文を1回実行する',
         code:`#include <stdio.h>\n\nint main(void){\n    int value = 0;\n    do{\n        value = 9;\n        printf("WRONG-DO\\n");\n    }while(value < 3);\n    printf("%d\\n", value);\n    return 0;\n}`,
-        expect:{ output:'0', outputExcludes:['WRONG-DO'], variables:['value = 0'], warningMin:1, hintsInclude:['do while文は未対応'], executedExcludes:['value = 9;', 'printf("WRONG-DO'] }
+        expect:{ output:'WRONG-DO\n9', variables:['value = 9'], warningMax:0, stepsInclude:['doブロック','後判定'] }
       },
       {
-        name:'do while文の単独終端を本文とともに飛ばす',
+        name:'do-whileの単独終端を後判定として実行',
         code:`#include <stdio.h>\n\nint main(void){\n    int value = 0;\n    do {\n        value = 9;\n    }\n    while(value < 3);\n    printf("AFTER-DO %d\\n", value);\n    return 0;\n}`,
-        expect:{ output:'AFTER-DO 0', variables:['value = 0'], warningMin:1, hintsInclude:['do while文は未対応'], executedExcludes:['value = 9;', 'while(value < 3);'] }
+        expect:{ output:'AFTER-DO 9', variables:['value = 9'], warningMax:0, stepsInclude:['後判定'] }
       },
       {
         name:'次行波かっこのfor文は未対応・後続停止',
@@ -4393,6 +4394,23 @@
     testCases.push({name:'L-BUG3 RESULT hint metadata main外のreturnは数えない',
       code:'int main(void)\n{\nprintf("OK");\n}\nint helper(void){\nreturn 0;\n}',
       expect:{missingReturnZero:true, output:'OK', bridgeFlags:{hasWarnings:false}}});
+
+    for(const [input,n,inverse] of [
+      ['2',2,'0.500000'], ['4',4,'0.250000'], ['-2',-2,'-0.500000'],
+      ['3',3,'0.333333'], ['0\n4',4,'0.250000'], ['0\n0\n4',4,'0.250000']
+    ]){
+      testCases.push({name:'L-DO1 逆数 '+JSON.stringify(input), code:LiteDo1Fixtures.reciprocal,input,
+        expect:{output:'n を入力：'.repeat(input.split('\n').length)+n+' の逆数は'+inverse,
+          warningMax:0,stepsInclude:['後判定','明示変換']}});
+    }
+    for(const [input,ordinal] of [['',1],['0',2],['0\n0',3]]){
+      testCases.push({name:'L-DO1 入力待ち '+ordinal,code:LiteDo1Fixtures.reciprocal,input,
+        expect:{waiting:{ordinal,target:'n',specifier:'%d'},outputExcludes:['逆数'],warningMax:0}});
+    }
+    for(const [input,fare] of [['1.0',660],['1.5',660],['1.6',740],['2.0',820],['2.1',900]]){
+      testCases.push({name:'L-DO1 既存while運賃 '+input,code:LiteDo1Fixtures.taxi,input,
+        expect:{output:'距離[km]を入力：運賃は'+fare+'円です。',warningMax:0}});
+    }
 
     function checkCase(testCase){
       const codeInput = document.getElementById('codeInput');
@@ -8329,12 +8347,12 @@
     }
   },
   {
-    "name": "L-WHILE1 P2 範囲保護 do-while",
+    "name": "L-DO1 P2 後判定はwhileの判定に含めない",
     "code": "#include <stdio.h>\nint main(void){\nint i=0;\ndo {\ni++;\n} while(i<2);\nreturn 0;\n}",
     "expect": {
-      "warningMin": 1,
+      "warningMax": 0,
       "variables": [
-        "i = 0"
+        "i = 2"
       ],
       "phase2": {
         "decisions": []

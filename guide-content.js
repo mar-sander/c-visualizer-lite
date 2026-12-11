@@ -196,7 +196,7 @@ char c = 'A';</code></pre>
 sum += 3;
 sum -= i;</code></pre>
 <p>変数を右辺に記述する場合は、宣言・初期化されている必要があります。</p>
-<p><strong>明示的な型変換</strong>　対応する算術式で <code>(int)</code> と <code>(double)</code> を使えます。配列添字やサブ関数の実引数では使えません。</p>
+<p><strong>明示的な型変換</strong>　通常解析の対応する算術式で <code>(int)</code>・<code>(double)</code>・<code>(float)</code> を使えます。<code>(float)</code> は値を単精度に丸めます。配列添字やサブ関数の実引数では使えません。Function Assistでは今回追加の <code>(float)</code> は対象外です。</p>
 <p><strong>三角関数</strong>　<code>#include &lt;math.h&gt;</code> を指定し、<code>sin</code>・<code>cos</code>・<code>tan</code> にラジアンの数値引数を1つ渡します。対応する式が対象です。配列添字、for文のヘッダー、サブ関数の実引数では使えません。</p>
 <p><strong>複合代入</strong>　通常解析では、main関数直下や対応する分岐・ループ内、forの更新節で、数値または初期化済みスカラー変数を右辺にできます。Function Assistではサブ関数直下forの直接の本体が対象です。そのforの更新節では数値リテラルを使います。</p>
 <p>記述例（抜粋）</p>
@@ -220,7 +220,7 @@ double x = sin(0.0);</code></pre>
 <tr><td>char</td><td>%c</td><td>%c</td></tr>
 </tbody></table></div>
 <p>printfでは、%.2fによる小数点以下の桁数指定や、%4dによる整数の最小表示幅の指定にも対応しています。</p>
-<p>通常解析のscanfは、main関数直下で1変数ずつ入力する形式が対象です。</p>
+<p>通常解析のscanfは、main関数直下と、main直下のdo-whileの本体直下で、1変数ずつ入力する形式が対象です。do-whileで同じscanfに再到達したら、前の入力行を残して次の値を入力します。</p>
 <p>Function Assistでは、main関数直下のint型変数に対する%dの入力が対象です。</p>
 <p>%cによる入力では、対応する半角文字を1文字入力してください。</p>
 <p><strong>通常解析</strong>　1回のscanfに書式指定子1個とスカラー変数1個を指定します。配列要素への入力は対象外です。</p>
@@ -250,9 +250,9 @@ printf("%4d\\n", n);</code></pre>
 </div>
 </details>
 <details>
-<summary>繰り返し処理<code class="guide-syntax-example">for · while · break</code></summary>
+<summary>繰り返し処理<code class="guide-syntax-example">for · while · do-while · break</code></summary>
 <div class="guide-syntax-body">
-<p>for文およびwhile文に対応しています。</p>
+<p>for文・while文・main関数直下のdo-while文に対応しています。<code>do { … } while (条件);</code> は本体を先に実行し、末尾で条件を判定します。TRACE TABLEでは本体実行後の判定時点を反復ごとに表示します。対応するbreakでは末尾の条件を判定せずに終了します。</p>
 <p>対応する形式の入れ子になったfor文は、最大3階層まで使用できます。</p>
 <p>ループの記述形式や、内部に記述する構文によって制限があります。</p>
 <p><strong>通常解析</strong>　forの制御変数は先にint型で宣言します。対応するfor・while本体やその分岐で単独の <code>break;</code> を使うと、最も内側の繰り返しを抜けます。</p>
@@ -299,7 +299,7 @@ a[i + 1] = a[i] + 1;</code></pre>
 <h4>主な未対応構文</h4>
 <ul>
   <li>switch文</li>
-  <li>do ～ while文</li>
+  <li>do-whileの入れ子、Function Assist内のdo-while、do-while内でも分岐内に置くscanf</li>
   <li>continue文</li>
   <li>論理演算子（&amp;&amp;、||、!）</li>
   <li>ポインタ演算</li>
@@ -374,6 +374,15 @@ a[i + 1] = a[i] + 1;</code></pre>
     title: "リリースノート",
     html: `<div class="release-notes">
 <p>利用者に関係する変更を新しい順に掲載しています。2026年12月8日以降は日本時間の公開日です。それ以前の日付は公開ブランチへの反映日を示し、複数の変更を期間ごとにまとめています。</p>
+<article class="release-note">
+  <div class="release-note-date"><time datetime="2026-12-11">2026.12.11</time> <span>正式公開日</span></div>
+  <h4>do-whileと繰り返し入力、float型への明示変換</h4>
+  <ul>
+    <li>main関数直下の<code>do-while</code>に対応しました。本体を実行してから条件を判定する流れをSTEPとTRACE TABLEで確認できます。</li>
+    <li><code>do-while</code>本体の直下にある<code>scanf</code>で、繰り返し入力できます。次の入力が必要な場合は処理を一時停止します。</li>
+    <li>通常解析の対応する算術式で、<code>(float)</code>による単精度への明示変換ができます。数学組み込み関数の引数に関する既存の制限は引き続き適用されます。</li>
+  </ul>
+</article>
 <article class="release-note">
   <div class="release-note-date"><time datetime="2026-12-10">2026.12.10</time> <span>正式公開日</span></div>
   <h4>ガイド機能の追加</h4>

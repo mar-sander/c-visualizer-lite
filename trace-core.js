@@ -21,7 +21,7 @@ const LiteTraceCore = (() => {
   const STATES = new Set(['completed','waiting-input','warning-continued','error','safety-stop','diagnostic']);
   const CUTOFFS = new Set(['event-cap','byte-cap','cell-cap','state-cap','event-size','observer-fault']);
   const ENGINE_ERRORS = new Set(['input-error','runtime-error','array-error','structural-rejection']);
-  const EXIT = new Set(['condition-false','break','safety-limit','runtime-error','array-error','program-ended','aborted']);
+  const EXIT = new Set(['condition-false','break','safety-limit','runtime-error','array-error','program-ended','aborted','waiting-input','input-error']);
   const FORBIDDEN_KEYS = new Set(['__proto__','prototype','constructor']);
   const ABSENT = Object.freeze({state:'absent'});
   const UNINITIALIZED = Object.freeze({state:'uninitialized'});
@@ -235,7 +235,7 @@ const LiteTraceCore = (() => {
     if(kind === 'loop-enter'){
       const parent = stack.at(-1);
       if(!shape(event.loop,['id','kind','header','end','parent','parentIteration']) || event.loop.id !== visits+1 ||
-        !['while','for'].includes(event.loop.kind) || line !== event.loop.header || !integer(event.loop.end,line,2000) ||
+        !['while','for','do-while'].includes(event.loop.kind) || line !== event.loop.header || !integer(event.loop.end,line,2000) ||
         event.loop.parent !== (parent?.id ?? null) || event.loop.parentIteration !== (parent?.iteration ?? null) ||
         parent && (parent.phase !== 'body' || parent.kind !== 'for' || event.loop.kind !== 'for' ||
           line <= parent.header || event.loop.end >= parent.end)) invalid('loop parent/visit');
@@ -252,12 +252,16 @@ const LiteTraceCore = (() => {
       if(loop?.kind !== 'for' || loop.phase !== 'init' || line !== loop.header) invalid('for initialization');
       loop.phase = 'ready';
     }else if(kind === 'loop-condition'){
-      if(!loop || line !== loop.header || event.iteration !== (loop.iteration ?? 0)+1 ||
-        !(loop.phase === 'ready' || loop.kind === 'while' && ['init','body-end'].includes(loop.phase))) invalid('loop condition order');
+      const postTest = loop?.kind === 'do-while';
+      if(!loop || line !== (postTest ? loop.end : loop.header) ||
+        event.iteration !== (postTest ? loop.iteration : (loop.iteration ?? 0)+1) ||
+        !(postTest ? loop.phase === 'body-end' :
+          loop.phase === 'ready' || loop.kind === 'while' && ['init','body-end'].includes(loop.phase))) invalid('loop condition order');
       loop.phase = event.decision.next;
       if(loop.phase === 'body') loop.phase = 'before-body';
     }else if(kind === 'body-enter'){
-      if(loop?.phase !== 'before-body' || line !== loop.header || event.iteration !== (loop.iteration ?? 0)+1) invalid('body entry');
+      if(!loop || (loop.phase !== 'before-body' && !(loop.kind === 'do-while' && loop.phase === 'init')) ||
+        line !== loop.header || event.iteration !== (loop.iteration ?? 0)+1) invalid('body entry');
       loop.iteration = event.iteration;
       loop.phase = 'body';
     }else if(kind === 'body-end' || kind === 'break'){
@@ -269,6 +273,7 @@ const LiteTraceCore = (() => {
       loop.phase = 'ready';
     }else if(kind === 'loop-exit'){
       if(!loop || line !== loop.header || !EXIT.has(event.reason) ||
+        (['waiting-input','input-error'].includes(event.reason) && (loop.kind !== 'do-while' || loop.phase !== 'body')) ||
         (event.reason === 'condition-false' && loop.phase !== 'exit') ||
         (loop.phase === 'exit' && event.reason !== 'condition-false') ||
         (event.reason === 'break' && loop.phase !== 'break') ||
@@ -315,7 +320,7 @@ const LiteTraceCore = (() => {
       if(event.kind === 'scanf'){
         const input=event.input;
         const write=event.writes?.[0];
-        if(event.path.length || !shape(input,['specifier','target','type','raw','lineIndex','ordinal']) || input.target !== write?.name ||
+        if((event.path.length && stack.at(-1)?.kind !== 'do-while') || !shape(input,['specifier','target','type','raw','lineIndex','ordinal']) || input.target !== write?.name ||
           input.type !== write?.type || input.specifier !== {int:'%d',char:'%c',float:'%f',double:'%lf'}[input.type] ||
           !text(input.raw,60000) || !matchesInput(input.raw,input.type,write.after) || input.ordinal !== ++inputOrdinal ||
           !integer(input.lineIndex,lastInputLine+1,60000)) invalid('scanf input');
@@ -323,7 +328,7 @@ const LiteTraceCore = (() => {
       }else if(own(event,'input')) invalid('input context');
       if(event.kind === 'input-wait'){
         const request=event.request;
-        if(event.path.length || !shape(request,['specifier','target','type','ordinal']) || !name(request.target) ||
+        if((event.path.length && stack.at(-1)?.kind !== 'do-while') || !shape(request,['specifier','target','type','ordinal']) || !name(request.target) ||
           request.specifier !== {int:'%d',char:'%c',float:'%f',double:'%lf'}[request.type] ||
           request.ordinal !== inputOrdinal+1 || state.get('main:'+request.target)?.type !== request.type) invalid('input request');
         inputWaitLine = event.line;
@@ -358,6 +363,7 @@ const LiteTraceCore = (() => {
           closedIterations.get(key).push(closing.iteration);
         }
         if(event.reason==='aborted' && doc.execution.reason!=='recording-budget' ||
+           event.reason==='waiting-input' && (doc.execution.state!=='waiting-input' || inputWaitLine===null) ||
            ENGINE_ERRORS.has(event.reason) && event.reason!==doc.execution.reason ||
            event.reason==='safety-limit' && doc.execution.reason!=='safety-limit' ||
            event.reason==='program-ended' && !programEnded) invalid('unexplained loop unwind');
@@ -473,6 +479,20 @@ const LiteTraceCore = (() => {
       if(event.kind === 'loop-enter') loops.set(visit,{meta:event.loop,row:null});
       const loop=loops.get(visit);
       if(!loop) continue;
+      if(loop.meta.kind === 'do-while'){
+        if(event.kind === 'body-enter') loop.postBody = {bodyBefore:pick()};
+        if(event.kind === 'body-end') Object.assign(loop.postBody, {bodyAfter:pick(),bodyEndSeq:event.seq});
+        if(event.kind === 'loop-condition' && selected){
+          rows.push({
+            visit, source:loop.meta, seq:event.seq, candidate:event.iteration, iteration:event.iteration,
+            condition:event.decision.result, conditionAt:pick(), ...loop.postBody, updateAfter:UNEVALUATED,
+            updateSeq:null, end:event.decision.next === 'exit' ? 'condition-false' :
+              event.decision.next === 'limit' ? 'safety-limit' : 'body-end'
+          });
+        }
+        if(event.kind === 'loop-exit') loops.delete(visit);
+        continue;
+      }
       if(event.kind === 'loop-condition'){
         if(loop.row) liveRows--;
         loop.row=null;
