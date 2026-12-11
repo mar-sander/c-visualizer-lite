@@ -62,6 +62,9 @@ const TraceTableView = (() => {
   }
 
   function whileDecisionNote(row){
+    if(row.source.kind === 'do-while'){
+      return row.next === 'limit' ? '後判定で上限停止' : row.condition ? '次の反復へ' : '本体実行後に終了';
+    }
     if(!row.condition) return '本体未実行';
     if(row.next==='limit') return '上限で停止・本体未実行';
     if(row.end==='break') return 'break';
@@ -157,8 +160,9 @@ const TraceTableView = (() => {
 
   function renderVisit(view, visit, depth=0){
     const {model}=view;
-    const isWhile=visit.kind==='while';
-    const heading=(isWhile?'WHILE ':'LOOP ')+digits(visit.number);
+    const postTest=visit.kind==='do-while';
+    const isWhile=visit.kind==='while'||postTest;
+    const heading=(postTest?'DO-WHILE ':isWhile?'WHILE ':'LOOP ')+digits(visit.number);
     const section=el('section','trace-visit');
     section.dataset.visit=visit.id;
     section.dataset.depth=depth;
@@ -212,7 +216,7 @@ const TraceTableView = (() => {
       const accessible=el('caption','trace-sr-only',heading+' '+visit.header+'行目');
       const thead=el('thead');
       const headings=el('tr');
-      headings.append(isWhile ? header('判定順') : header(visit.control?model.label(visit.control):'反復',visit.control?'判定時':'判定順'),
+      headings.append(isWhile ? header(postTest?'反復':'判定順') : header(visit.control?model.label(visit.control):'反復',visit.control?'判定時':'判定順'),
         header('条件式'),header('判定'));
       for(const key of visit.arrayColumns) headings.append(header(key,'実際の参照・書込'));
       for(const id of visit.scalars) headings.append(header(model.label(id),model.columnTime(visit,id)));

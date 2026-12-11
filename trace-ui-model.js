@@ -43,7 +43,8 @@ const TraceNotebook = (() => {
   }
 
   function isVisibleVisit(visit, hasCondition){
-    return visit.kind === 'for' || visit.kind === 'while' && visit.parent === null && hasCondition;
+    return visit.kind === 'for' || visit.parent === null &&
+      (visit.kind === 'do-while' || visit.kind === 'while' && hasCondition);
   }
 
   function canShow(record){
@@ -274,10 +275,11 @@ const TraceNotebook = (() => {
 
     const roots = [];
     const visits = [...all.values()].filter(visit => isVisibleVisit(visit,visit.conditions.length > 0));
-    let forNumber = 0, whileNumber = 0;
+    let forNumber = 0, whileNumber = 0, doNumber = 0;
     for(const visit of visits){
-      const isWhile=visit.kind==='while';
-      visit.number = isWhile ? ++whileNumber : ++forNumber;
+      const postTest = visit.kind === 'do-while';
+      const isWhile = visit.kind === 'while' || postTest;
+      visit.number = postTest ? ++doNumber : isWhile ? ++whileNumber : ++forNumber;
       visit.control = isWhile ? null : findControl(visit);
       const references = isWhile ? findWhileReferences(visit,declarations,tokenize) : null;
       if(isWhile){
@@ -325,7 +327,8 @@ const TraceNotebook = (() => {
         const group=visit.groups.get(row.candidate);
         const decision=event.decision;
         const displayed=conditionText(decision);
-        const expression=visit.kind==='while' && displayed===decision.expression && !decision.comparison
+        const expression=visit.kind==='do-while' ? decision.expression :
+          visit.kind==='while' && displayed===decision.expression && !decision.comparison
           ? displayed+' → '+text({state:'value',value:decision.value}) : displayed;
         return {
           ...row, next:decision.next, expression,
@@ -346,8 +349,13 @@ const TraceNotebook = (() => {
     function exit(visit){
       const reason = visit.exit;
       const row = project(visit,visit.conditions.slice(-1))[0];
-      if(!row) return {reason,cells:null,caption:'条件判定の記録がありません。'};
-      if(visit.kind === 'while') return whileExit(visit,row);
+      if(!row){
+        const caption = reason === 'break' ? 'breakでループを抜けました。後判定は行いません。'
+          : reason === 'waiting-input' ? '入力待ちです。完了した後判定はまだありません。'
+          : '条件判定の記録がありません。';
+        return {reason,cells:null,caption};
+      }
+      if(visit.kind === 'while' || visit.kind === 'do-while') return whileExit(visit,row);
       if(reason === 'condition-false' && !row.condition){
         const values = visit.control ? label(visit.control)+' = '+text(row.conditionAt[visit.control])+' で' : '';
         return {reason,cells:row.conditionAt,caption:values+'条件が成立せず、ループを抜ける。'};
@@ -366,6 +374,9 @@ const TraceNotebook = (() => {
 
     function whileExit(visit,row){
       const reason=visit.exit;
+      if(reason==='waiting-input'){
+        return {reason,cells:null,caption:'入力待ちです。入力を受け取るまで、この反復の後判定は行いません。'};
+      }
       if(!row.condition){
         const caption=reason==='condition-false' ? '条件が成立せず、ループを抜けます。'
           : '条件不成立を観測しました。退出境界は未収録です。';
@@ -393,6 +404,7 @@ const TraceNotebook = (() => {
     }
 
     function columnTime(visit,id){
+      if(visit.kind === 'do-while') return '後判定時';
       if(!visit.references?.has(id)) return '本体後';
       return visit.writes.has(id) ? '判定時 → 本体後' : '判定時';
     }
@@ -413,6 +425,7 @@ const TraceNotebook = (() => {
     }
 
     function cell(row,id){
+      if(row.source.kind==='do-while') return {value:row.conditionAt[id],point:'後判定時 '};
       if(row.source.kind==='while') return whileCell(row,id,all.get(row.visit));
       if(!row.condition) return {value:row.conditionAt[id], note:'変更なし'};
       if(!row.iteration) return {value:row.bodyAfter[id] || row.bodyAfter, note:''};
