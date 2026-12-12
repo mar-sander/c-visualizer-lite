@@ -55,7 +55,7 @@
   add('未選択の先頭if条件の構文', 'int x=0;\n@error if(x+){\nx=1;\n}else if(x==0){\nx=2;\n}', '構文');
   add('else if内の入れ子条件の構文', 'int x=0;\nif(x==1){\nx=1;\n}else if(x==0){\n@error if(x+){\nx=2;\n}\n}', '構文');
   add('else if内のprintf書式', 'int x=0;\nif(x==1){\nx=1;\n}else if(x==0){\n@error printf("%d");\n}', '構文');
-  add('else ifでの配列条件は未対応', 'int x=0,a[1]={1};\nif(x==1){\nx=1;\n@error }else if(a[0]>0){\nx=2;\n}', '未対応');
+  add('else ifでの配列条件の範囲外', 'int x=0,a[1]={1};\nif(x==1){\nx=1;\n@error }else if(a[1]>0){\nx=2;\n}', '存在しません',{variables:[['x','0']]});
   add('elseの形', 'int x=0;\nif(x==1){\nx=1;\n@error }else\nx=2;', 'else');
   add('対応しないelse', 'int x=0;\n@error else{\nx=1;\n}', '対応するif');
   add('二つ目のelse', 'int x=0;\nif(x==1){\nx=1;\n}else{\nx=2;\n}\n@error else{\nx=3;\n}', 'else');
@@ -98,6 +98,8 @@
     {name:'printfの文字定数内の区切りを無視',code:main('printf("%c%c%c",\',\',\')\',\'(\');'),output:',)('},
     {name:'混合宣言と配列の部分初期化',code:main('int x=1,a[3]={2},y=3;\nprintf("%d %d %d %d",x,a[0],a[2],y);'),output:'1 2 0 3'},
     {name:'if else if else',code:main('int x=0;\nif(x==1){\nx=1;\n}else if(x==0){\nx=2;\n}else{\nx=3;\n}\nprintf("%d",x);'),output:'2'},
+    {name:'else ifで配列の末尾を参照',code:main('int x=0,a[1]={1};\nif(x==1){\nx=1;\n}else if(a[0]>0){\nx=2;\n}\nprintf("%d",x);'),output:'2'},
+    {name:'先行ifが成立したらelse ifの範囲外参照は未評価',code:main('int x=1,a[1]={1};\nif(x==1){\nx=3;\n}else if(a[1]>0){\nx=2;\n}\nprintf("%d",x);'),output:'3'},
     {name:'whileとif',code:main('int i=0;\nwhile(i<2){\nif(i==1){\nprintf("%d",i);\n}\ni++;\n}'),output:'1'},
     {name:'scanfとprintf',code:main('int x;\nscanf("%d",&x);\nprintf("%d",x);'),input:'42',output:'42'},
     {name:'文字列とコメント内の括弧を無視',code:main('int x=1;\n/* } { if(for(\n} */\nprintf("{}; if( %d",x);'),output:'{}; if( 1'},

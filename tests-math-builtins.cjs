@@ -56,12 +56,23 @@ await test('5B','sqrt domain failure preserves target and stops output',async()=
   assert.match(JSON.stringify(r.diagnostics),/sqrt.*0以上/);
   return r.diagnostics;
 });
+for(const type of ['int','float']){
+  await test('5B','nested math preserves declared '+type+' array element type',async()=>{
+    const r=await run(main(type+' a[1]={1};\ndouble y;\ny=atan(sqrt(a[0]));\nprintf("%.6f",y);'));
+    assert(!r.hasWarnings,JSON.stringify(r.diagnostics));
+    assert.equal(r.output,'0.785398');
+    const step=r.steps.find(s=>s.lineNo===6);
+    assert(step.text.includes('sqrt(a[0])、引数 '+type+' 1 → double 1'),step.text);
+    assert.match(step.text,/atan\(.*?\)、引数 double 1 → double 1/);
+    return {output:r.output,step:step.text};
+  });
+}
 await test('5B','nested sqrt and atan evaluate one array read and preserve types',async()=>{
   const r = await p.evaluate(()=>{
     let reads = 0;
     const result = evaluateExpression('atan(sqrt(a[0]))',{},access=>{
       reads++;
-      return {ok:true,value:1,access};
+      return {ok:true,value:1,type:'int',access};
     },{});
     return {reads,result};
   });
