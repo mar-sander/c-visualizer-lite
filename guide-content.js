@@ -374,6 +374,16 @@ a[i + 1] = a[i] + 1;</code></pre>
     html: `<div class="release-notes">
 <p>利用者に関係する変更を新しい順に掲載しています。2026年12月8日以降は日本時間の公開日です。それ以前の日付は公開ブランチへの反映日を示し、複数の変更を期間ごとにまとめています。</p>
 <article class="release-note">
+  <div class="release-note-date"><time datetime="2026-12-12">2026.12.12</time> <span>正式公開日</span></div>
+  <h4>do-while・繰り返し入力・キャストの統合（L-DO2）</h4>
+  <ul>
+    <li>対応する分岐・入れ子ループ・サブ関数内で<code>do-while</code>を使えます。STEPとTRACE TABLEで、本体実行後の判定と最内側の<code>break</code>を確認できます。</li>
+    <li>対応する分岐・ループ・サブ関数では、<code>scanf</code>に到達するたびに入力を1個使います。入力不足では待機し、確定済みの出力と実行記録を保持します。</li>
+    <li><code>(int)</code>・<code>(float)</code>・<code>(double)</code>を対応する式、添字、サブ関数の実引数・戻り値で使えます。数学組込の引数にも使え、例えば<code>sin((float)1)</code>は<code>0.841471</code>と表示されます。</li>
+    <li>SAMPLEに、繰り返し入力と、キャストする位置による割り算の違いを比較する例を追加しました。</li>
+  </ul>
+</article>
+<article class="release-note">
   <div class="release-note-date"><time datetime="2026-12-11">2026.12.11</time> <span>正式公開日</span></div>
   <h4>do-whileと繰り返し入力、float型への明示変換</h4>
   <ul>
