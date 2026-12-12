@@ -194,8 +194,9 @@ async function verifyFlow(page, expected) {
     await page.locator('#secret-code-form button[type=submit]').click();
     await page.locator('#secret-code-dialog').waitFor({state:'hidden'});
     const select=page.locator('#sample-select');
-    assert.deepEqual(await select.locator('option').evaluateAll(options=>options.slice(1).map(o=>[o.value,o.textContent])),
-      previousSamples.map(({id,label})=>[id,label]));
+    const menu=await select.locator('option').evaluateAll(options=>options.slice(1).map(o=>[o.value,o.textContent]));
+    assert.deepEqual(menu.filter(([id])=>id!=='doWhileInput'),previousSamples.map(({id,label})=>[id,label]));
+    assert.deepEqual(menu.filter(([id])=>id==='doWhileInput'),[['doWhileInput','do-whileと繰り返し入力']]);
     for(const {id,label,source} of previousSamples){
       for(const input of inputPaths[id] || [[]]) await record(label+(input.length?' '+JSON.stringify(input):''),async()=>{
         const before=await run(page,id,source,input);

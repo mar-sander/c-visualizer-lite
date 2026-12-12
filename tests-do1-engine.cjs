@@ -103,8 +103,8 @@ for(const [name,code,stop] of [
   ['後判定の未初期化',main('int n;\ndo{\nprintf("X");\n}while(n);'),'runtime-error'],
   ['無限ループ',sample('n++;','}while(1);'),'safety-limit'],
   ['doに含まれるscanfの誤書式',sample('scanf("%s", &n);'),'structural-rejection'],
-  ['ネストを拒否',sample('do{\nn++;\n}while(n < 3);'),'structural-rejection'],
-  ['if内scanfの制限',sample('if(n == 0){\nscanf("%d", &n);\n}'),'structural-rejection']
+  ['波括弧省略',sample('n++;','while(n < 3);','do'),'structural-rejection'],
+  ['continueは対象外',sample('continue;'),'structural-rejection']
 ]){
   test(name, () => {
     const {result,log}=run(code);
@@ -162,9 +162,9 @@ test('説明が長くてもscanfとprintfのSTEPおよび入力行を保持', ()
   assert.equal(result.steps.filter(step=>step.printfOutput).length,10);
   assert.equal(decisions(log).length,9);
 });
-test('Function Assistと配列添字のキャスト制限', () => {
+test('Function Assistでfloatキャスト、配列添字はint結果', () => {
   const code='#include <stdio.h>\nint identity(int n);\nint main(void){\nint n;\nn = identity(3);\nreturn 0;\n}\nint identity(int n){\nreturn (float)n;\n}';
-  assert.equal(engine.run({code,route:'function'}).result.ok,false);
+  assert.equal(engine.run({code,route:'function'}).result.ok,true);
   const {result}=run(main('int a[2] = {0, 1};\nprintf("%d", a[(float)1]);'));
   assert(result.hasWarnings);
 });

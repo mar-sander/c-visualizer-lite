@@ -29,13 +29,10 @@ const FunctionInputStage5Tests = (() => {
       ['return0','if(a<b){return 0;}else{return 1;}','2,5',0]
     ])record(name,()=>{const r=execute(direct(body,args));assert(r.ok,JSON.stringify(r.diagnostics));equal(r.output,String(expected));equal(value(r,'s'),expected);equal(r.steps.filter(s=>s.functionEvent==='return').length,1);});
     for(const [name,body]of [
-      ['else if未対応','if(a<b){return b-a;}else if(a>b){return a-b;}else{return 0;}'],
-      ['入れ子if未対応','if(a<b){if(a>0){return b-a;}else{return b;}}else{return a-b;}'],
       ['波括弧省略未対応','if(a<b)return b-a;else return a-b;'],
       ['未選択側構文不備','if(a<b){return b-a;}else{return a+;}'],
       ['戻り値なし側','if(a<b){return b-a;}else{a=a-b;}'],
       ['比較構文不備','if(a<){return b-a;}else{return a-b;}'],
-      ['サブ関数scanf未対応','scanf("%d",&a); return a-b;'],
       ['ループ未対応','while(a<b){a=a+1;}return a;'],
       ['配列未対応','int x[2];return a-b;'],
       ['論理複合未対応','if(a<b && b>0){return b-a;}else{return a-b;}'],
@@ -44,7 +41,18 @@ const FunctionInputStage5Tests = (() => {
     ])record(name,()=>{const r=execute(direct(body));assert(!r.ok&&r.status!=='waiting-input');assert(value(r,'s')===99||!r.variables.some(v=>v.name==='s'),'failed return committed');assert(!r.diagnostics.some(d=>d.code==='CORE_INTERNAL_ERROR'));});
     record('差の安全整数超過',()=>{const r=execute(direct(undefined,'-9007199254740991,9007199254740991'));assert(!r.ok);equal(value(r,'s'),99);});
     record('scanf型不一致',()=>{const r=execute(textbook.replace('int a, b, sa;','float a; int b,sa;'),'2\n5');assert(!r.ok);assert(r.diagnostics.length);});
-    record('scanf %fは未対応',()=>{const r=execute(textbook.replace('scanf("%d", &a);','scanf("%f", &a);'),'2\n5');assert(!r.ok);});
+    record('サブ関数の入力待ちは呼出元に戻らない',()=>{
+      const code=direct('scanf("%d",&a); return a-b;');
+      const waiting=execute(code);
+      assert(waiting.inputRequired && waiting.inputRequest.ordinal===1);
+      const done=execute(code,'9');
+      assert(done.ok && done.steps.some(s=>s.functionName!=='main' && s.scanfInput?.inputDisplay==='9'));
+    });
+    record('Function Assistのelse ifと入れ子if',()=>{
+      const code=direct('if(a>9){return 9;}else if(a<b){if(a>0){return b-a;}else{return b;}}else{return a-b;}');
+      const done=execute(code);assert(done.ok);equal(done.output,'3');
+    });
+    record('scanf %fとintの型不一致',()=>{const r=execute(textbook.replace('scanf("%d", &a);','scanf("%f", &a);'),'2\n5');assert(!r.ok);});
     record('不正入力API型',()=>{const r=core.execute(textbook,{input:42});assert(!r.ok&&r.status==='error');});
     record('source/入力/snapshot非共有・先頭から新規再解析',()=>{
       const a=execute(textbook,''),copy=JSON.stringify(a);const b=execute(textbook,'2'),c=execute(textbook,'5\n2');equal(JSON.stringify(a),copy);equal(c.output,prefix+'入力された整数の差 = 3\n');equal(value(b,'a'),2);equal(value(c,'a'),5);equal(value(c,'b'),2);equal(c.steps.filter(s=>s.functionEvent==='printf').length,4);

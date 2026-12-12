@@ -69,7 +69,8 @@ const FunctionExecutionCoreTests = (() => {
   no('未完成コード','int main(void){\nint kasan(int a,');
   yes('Stage5: 教材06(2)分岐return',difference,'',{s:3});
   yes('サブ関数直下のfor',program('for(a=0;a<2;a++){b=b+1;}\nreturn b;'),'s = 7\n');
-  for(const body of ['if(a<b){return b-a;}\nreturn a;','while(a<2){a=a+1;}\nreturn a;', 'int x[2]={1,2};\nreturn a;', 'scanf("%d",&a);\nreturn a;', 'printf("x");\nreturn a;', 'return kasan(a,b);', 'return other(a,b);', 'return a;\nprintf("unreachable");','{int x;}\nreturn a;', 'static int x=1;\nreturn x;', 'return sizeof(a);'])no('サブ関数未対応 '+body,program(body));
+  yes('サブ関数の条件付きreturn',program('if(a<b){return b-a;}\nreturn a;', '2,5'),'s = 3\n',{s:3});
+  for(const body of ['while(a<2){a=a+1;}\nreturn a;', 'int x[2]={1,2};\nreturn a;', 'scanf("%d",a);\nreturn a;', 'printf("x");\nreturn a;', 'return kasan(a,b);', 'return other(a,b);', 'return a;\nprintf("unreachable");','{int x;}\nreturn a;', 'static int x=1;\nreturn x;', 'return sizeof(a);'])no('サブ関数未対応 '+body,program(body));
   for(const statement of ['int s=kasan(2,5);','s=1+kasan(2,5);','printf("%d",kasan(2,5));','if(1){\ns=kasan(2,5);\n}','for(s=0;s<1;s++){\ns=kasan(2,5);\n}'])no('対応外main呼出形 '+statement,main('int s;\n'+statement)+definition('return a+b;'));
   no('グローバル変数','int g=4;\n'+textbook);
   no('マクロ','#define X 2\n'+textbook);
@@ -137,7 +138,7 @@ const FunctionExecutionCoreTests = (() => {
     });
     record('返却データの外部変更が次の実行を汚染しない',()=>{const a=core.execute(textbook);a.variables[0].value=999;a.steps[0].scopesAtStep[0].variables[0].value=111;const b=core.execute(textbook);ensure(value(b,'s')===7&&b.steps[0].scopesAtStep[0].variables[0].initialized===false,'run data sharing');});
     record('失敗の呼出元と原因行',()=>{const code=program('return a/0;'),r=core.execute(code);ensure(r.diagnostics[0].lineNo===code.split('\n').findIndex(x=>x==='return a/0;')+1,'cause line');ensure(r.diagnostics[0].callLineNo===code.split('\n').findIndex(x=>x.startsWith('s=kasan'))+1,'call site');ensure(r.steps.at(-1).functionName==='kasan'&&value(r,'s')===99,'failure frame');});
-    record('事前拒否でも署名・呼出位置を追跡',()=>{for(const name of ['署名不一致','未定義','サブ関数未対応 scanf("%d",&a);\nreturn a;']){const t=cases.find(t=>t.name===name),r=core.execute(t.code),callLine=t.code.split('\n').findIndex(x=>/s\s*=\s*kasan/.test(x))+1;ensure(r.diagnostics[0].callLineNo===callLine,name+' call origin');ensure(r.steps.length===1&&r.metrics.calls===0,'prevalidation executed code');}});
+    record('事前拒否でも署名・呼出位置を追跡',()=>{for(const name of ['署名不一致','未定義','サブ関数未対応 scanf("%d",a);\nreturn a;']){const t=cases.find(t=>t.name===name),r=core.execute(t.code),callLine=t.code.split('\n').findIndex(x=>/s\s*=\s*kasan/.test(x))+1;ensure(r.diagnostics[0].callLineNo===callLine,name+' call origin');ensure(r.steps.length===1&&r.metrics.calls===0,'prevalidation executed code');}});
     record('非文字列は明示停止',()=>{for(const x of [null,42,{},undefined])ensure(!core.execute(x).ok,'source type');});
     record('決定性とJSON互換',()=>ensure(JSON.stringify(core.execute(textbook))===JSON.stringify(core.execute(textbook)),'nondeterministic report'));
     record('位置metadataの非共有',()=>{const r=core.execute(cases.find(t=>t.name.startsWith('2回呼出')).code),s=r.steps.filter(s=>s.functionEvent==='return');const line=s[1].range.start.line;s[0].range.start.line=999;ensure(s[1].range.start.line===line,'range shared');});

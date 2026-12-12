@@ -59,6 +59,13 @@ function inspectArrayIndexExpression(expression){
   if(!source || source.length > ARRAY_INDEX_LIMITS.characters) return false;
   const tokenized = tokenizeExpression(source);
   if(!tokenized.ok || tokenized.tokens.length > ARRAY_INDEX_LIMITS.tokens || /\+\+|--/.test(source)) return false;
+  if(tokenized.tokens.some((token,index) => isExplicitCastType(token) &&
+      tokenized.tokens[index-1] === '(' && tokenized.tokens[index+1] === ')')){
+    // Casts may take real operands, but the resulting index still has to be int.
+    if(tokenized.tokens.some((token,index) => SafeMathBuiltins.isName(token) && tokenized.tokens[index+1] === '(')) return false;
+    return inspectConditionalExpressionSyntax(source,false,true) &&
+      !findComparison(stripWrappingParentheses(source)).comparison;
+  }
   let parentheses = 0, unaryCount = 0, expectsOperand = true;
   for(const token of tokenized.tokens){
     if(!/^(?:[A-Za-z_]\w*|\d+|[()+\-*/%])$/.test(token) || C_SYNTAX_TYPES.has(token) || C_SYNTAX_KEYWORDS.has(token)) return false;
@@ -1241,9 +1248,8 @@ function expressionMetadata(result){
   return {...(result.castConversions?.length?{castConversions:result.castConversions}:{}),...(result.mathCalls?.length?{mathCalls:result.mathCalls}:{})};
 }
 const EXPLICIT_CAST_LIMITS = Object.freeze({characters:2048,tokens:256,depth:32});
-let normalFloatCastEnabled = false;
 function isExplicitCastType(type){
-  return type === 'int' || type === 'double' || type === 'float' && normalFloatCastEnabled;
+  return type === 'int' || type === 'double' || type === 'float';
 }
 function hasExplicitCastTokens(tokens){
   return tokens.some((token,index) => token === '(' && C_SYNTAX_TYPES.has(tokens[index+1]));
@@ -1270,7 +1276,16 @@ function containsExplicitCastCandidate(code){
 function inspectExplicitCastStatement(code){
   if(!containsExplicitCastCandidate(code) && !containsMathFunctionCandidate(code)) return true;
   const assign=code.match(/^[A-Za-z_]\w*(?:\s*\[[^\[\]]+\])?\s*=\s*(.+);$/);
-  if(assign) return inspectConditionalExpressionSyntax(assign[1],true);
+  if(assign) {
+    const target = assign[0].slice(0,assign[0].indexOf('=')).trim();
+    return (!containsArrayElementSyntax(target) || !!parseSupportedArrayAccess(target)) &&
+      inspectConditionalExpressionSyntax(assign[1],true);
+  }
+  const declaration = parseMultipleScalarDeclaration(code);
+  if(declaration.matched) return declaration.ok && declaration.declarators.every(item =>
+    item.expr === undefined || inspectConditionalExpressionSyntax(item.expr,true));
+  const single = matchScalarDeclaration(code);
+  if(single) return single[3] === undefined || inspectConditionalExpressionSyntax(single[3],true);
   const print=matchSimplePrintfStatement(code);
   if(print) return (print[2]===undefined?[]:splitArgs(print[2])).every(arg=>inspectConditionalExpressionSyntax(arg,true));
   return false;
@@ -1435,6 +1450,7 @@ function evaluateArithmeticExpression(expr, variables, resolveArrayAccess = null
       const resolved = resolveArrayAccess(arrayAccess);
       if(!resolved.ok) return resolved;
       arrayAccesses.push(resolved.access);
+      castConversions.push(...(resolved.access.castConversions || []));
       return {
         ok:true,
         value:resolved.value,
@@ -1562,7 +1578,7 @@ function stripWrappingParentheses(expr){
 
 // 条件チェーンの事前検査専用。変数の値や型を参照せず、演算も行いません。
 // 未到達の式の0除算・未初期化等は実行時まで評価しません。
-function inspectConditionalExpressionSyntax(expression, allowArrays = false){
+function inspectConditionalExpressionSyntax(expression, allowArrays = false, requireInteger = false){
   if(explicitCastBudgetError(expression)) return false;
   const source = stripWrappingParentheses(expression);
   const found = findComparison(source);
@@ -1591,38 +1607,55 @@ function inspectConditionalExpressionSyntax(expression, allowArrays = false){
       const token = tokens[position++];
       if(token === '+' || token === '-') return factor();
       if(SafeMathBuiltins.isName(token) && tokens[position]==='('){
-        if(mathDepth>=SafeMathBuiltins.limits.nesting || ++mathCallCount>SafeMathBuiltins.limits.callsPerExpression)return false;
-        position++;mathDepth++;const valid=sum();mathDepth--;
-        return valid && tokens[position++]===')';
+        if(mathDepth>=SafeMathBuiltins.limits.nesting || ++mathCallCount>SafeMathBuiltins.limits.callsPerExpression) return null;
+        position++;
+        mathDepth++;
+        const argument=sum();
+        mathDepth--;
+        return argument && tokens[position++]===')' ? 'double' : null;
       }
       if(token === '('){
-        if(isExplicitCastType(tokens[position]) && tokens[position+1] === ')'){
-          position+=2;return factor();
+        const type=tokens[position];
+        if(isExplicitCastType(type) && tokens[position+1] === ')'){
+          position+=2;
+          return factor() ? type : null;
         }
-        if(!sum() || tokens[position++] !== ')') return false;
-        return true;
+        const inside=sum();
+        return inside && tokens[position++]===')' ? inside : null;
       }
-      if(token?.startsWith("'")) return parseCharacterLiteral(token).ok;
-      if(allowArrays && parseSupportedArrayAccess(token)) return true;
-      return token !== undefined && !C_SYNTAX_TYPES.has(token) && !C_SYNTAX_KEYWORDS.has(token) && /^(?:[A-Za-z_]\w*|\d+|(?:\d+\.\d*|\.\d+)[fF]?)$/.test(token);
+      if(token?.startsWith("'")) return parseCharacterLiteral(token).ok ? 'int' : null;
+      if(allowArrays && parseSupportedArrayAccess(token)) return 'int';
+      if(token === undefined || C_SYNTAX_TYPES.has(token) || C_SYNTAX_KEYWORDS.has(token)) return null;
+      if(/^\d+$/.test(token)) return 'int';
+      if(/^(?:\d+\.\d*|\.\d+)[fF]?$/.test(token)) return /[fF]$/.test(token) ? 'float' : 'double';
+      return /^[A-Za-z_]\w*$/.test(token) ? 'unknown' : null;
+    }
+    // An unresolved variable is checked at runtime. An explicit real operand
+    // still rules out an int result, even if the other operand is unresolved.
+    function combined(left,right){
+      if(!left || !right) return null;
+      if(left==='double' || right==='double') return 'double';
+      if(left==='float' || right==='float') return 'float';
+      return left==='int' && right==='int' ? 'int' : 'unknown';
     }
     function term(){
-      if(!factor()) return false;
-      while(['*', '/', '%'].includes(tokens[position])){
+      let type=factor();
+      while(type && ['*', '/', '%'].includes(tokens[position])){
         position++;
-        if(!factor()) return false;
+        type=combined(type,factor());
       }
-      return true;
+      return type;
     }
     function sum(){
-      if(!term()) return false;
-      while(['+', '-'].includes(tokens[position])){
+      let type=term();
+      while(type && ['+', '-'].includes(tokens[position])){
         position++;
-        if(!term()) return false;
+        type=combined(type,term());
       }
-      return true;
+      return type;
     }
-    return sum() && position === tokens.length;
+    const type=sum();
+    return !!type && position===tokens.length && (!requireInteger || type==='int' || type==='unknown');
   });
 }
 
@@ -1956,14 +1989,49 @@ class NormalRecordingFault extends Error {
     Object.assign(this, {resource, limit, attempted, lineNo});
   }
 }
-function visualizeCode(trace = null){
-  const previous = normalFloatCastEnabled;
-  normalFloatCastEnabled = true;
-  try{
-    return SafeMathBuiltins.withBudget(trace ? () => visualizeCodeUnchecked(trace) : visualizeCodeUnchecked);
-  }finally{
-    normalFloatCastEnabled = previous;
+function parseScanfStatement(text){
+  const match = /^scanf\s*\(\s*"(%d|%c|%f|%lf)"\s*,\s*&\s*([A-Za-z_]\w*)\s*\)\s*;$/.exec(text);
+  if(!match) return null;
+  const [,specifier,name] = match;
+  return {specifier,name,targetType:{'%d':'int','%c':'char','%f':'float','%lf':'double'}[specifier]};
+}
+
+function isScanfStatementCandidate(structuralCode){
+  return /^scanf\b/.test(structuralCode) || /\bscanf\s*\(/.test(structuralCode);
+}
+
+function consumeScanfInput(lines, cursor, {specifier,name,targetType}, lineNo, ordinal){
+  let index = cursor;
+  if(specifier !== '%c'){
+    while(index < lines.length && lines[index].trim() === '') index++;
   }
+  if(index >= lines.length || (specifier === '%c' && lines[index] === '')){
+    return {request:{kind:'scanf',lineNo,specifier,target:name,expectedType:targetType,ordinal}};
+  }
+  const rawInput = lines[index];
+  const inputText = specifier === '%c' ? rawInput : rawInput.trim();
+  const valid = specifier === '%d' ? /^[-+]?\d+$/.test(inputText)
+    : specifier === '%c' ? inputText.length === 1 && inputText.charCodeAt(0) <= 127
+    : /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(inputText);
+  if(!valid){
+    const [title,error] = specifier === '%c' ?
+      ['scanfで文字を読み取れません','%cでは1行に基本ASCIIの1文字だけを入力してください。引用符や複数文字は受け付けません。'] :
+      specifier === '%d' ?
+      ['scanfで整数を読み取れません','scanfで整数として読み取れない入力値です。1行に1つ、整数を入力してください。'] :
+      ['scanfで小数を読み取れません','scanfで数値として読み取れない入力値です。1行に1つ、整数または小数を入力してください。'];
+    return {title,error};
+  }
+  const converted = convertScalarValue(specifier === '%c' ? inputText.charCodeAt(0) : Number(inputText),targetType);
+  if(!converted.ok) return {title:'scanfの入力値を確認',error:converted.error,rangeError:true};
+  const storedDisplay = displayScalarValue(converted.value,targetType);
+  return {value:converted.value,nextIndex:index+1,input:{
+    specifier,target:name,targetType,rawInput,inputLineIndex:index,
+    inputDisplay:specifier === '%c' ? storedDisplay : inputText,storedDisplay
+  }};
+}
+
+function visualizeCode(trace = null){
+  return SafeMathBuiltins.withBudget(() => visualizeCodeUnchecked(trace));
 }
 function visualizeCodeUnchecked(trace = null){
   window.cVisualizerLiteResult = null;
@@ -2175,7 +2243,8 @@ function visualizeCodeUnchecked(trace = null){
     if(access.indexKind === 'expression'){
       // Only int operands are allowed; no implicit floating conversion in an index.
       const tokens = tokenizeExpression(access.sourceIndex).tokens;
-      for(const token of tokens.filter(token => /^[A-Za-z_]\w*$/.test(token))){
+      const hasCast = tokens.some((token,index) => isExplicitCastType(token) && tokens[index-1] === '(' && tokens[index+1] === ')');
+      for(const token of hasCast ? [] : tokens.filter(token => /^[A-Za-z_]\w*$/.test(token))){
         if(getSymbolKind(token) !== 'scalar') return {ok:false, error:`添字式の変数 ${token} は宣言済みのint変数でなければなりません。`};
         if(getScalarType(token) !== 'int') return {ok:false, error:`添字式の変数 ${token} はint型でなければなりません。`};
       }
@@ -2183,6 +2252,7 @@ function visualizeCodeUnchecked(trace = null){
       if(!evaluated.ok) return evaluated;
       if(evaluated.type !== 'int') return {ok:false, error:'添字式の結果はint型でなければなりません。'};
       resolvedIndex = evaluated.value;
+      access = {...access, ...expressionMetadata(evaluated)};
     }
     if(!Number.isSafeInteger(resolvedIndex)) return {ok:false, error:'配列添字は安全な整数として扱えません。'};
 
@@ -2322,17 +2392,20 @@ function visualizeCodeUnchecked(trace = null){
       addAnalysis(analysis, lineNo, `${analysisPrefix}${escapeHtml(resolutionExplanation)}変数 <code>${name}</code> に、<code>${escapeHtml(expr)}</code> の計算結果 <code>${escapeHtml(assigned)}</code> を代入しました。`);
     }
 
+    const expressionDetails = describeExpressionDetails(result);
+    const details = expressionDetails ? ' ' + escapeHtml(expressionDetails) : '';
+    const metadata = expressionMetadata({castConversions:result.castConversions});
     if(before === UNINITIALIZED){
-      addStep(
+      addStepWithExtra(metadata,
         lineNo,
-        `${stepPrefix}${escapeHtml(resolutionExplanation)}${name} の中身に ${escapeHtml(assigned)} を代入しました。計算：${escapeHtml(result.readable)} = ${escapeHtml(assigned)}${(result.castConversions?.length || result.mathCalls?.length) ? ' '+escapeHtml(describeExpressionDetails(result)) : ''}`,
+        `${stepPrefix}${escapeHtml(resolutionExplanation)}${name} の中身に ${escapeHtml(assigned)} を代入しました。計算：${escapeHtml(result.readable)} = ${escapeHtml(assigned)}${details}`,
         true,
         resultArrayViews(result)
       );
     }else{
-      addStep(
+      addStepWithExtra(metadata,
         lineNo,
-        `${stepPrefix}${escapeHtml(resolutionExplanation)}${name} の中身を ${escapeHtml(beforeDisplay)} から ${escapeHtml(assigned)} に変えました。計算：${escapeHtml(result.readable)} = ${escapeHtml(assigned)}${(result.castConversions?.length || result.mathCalls?.length) ? ' '+escapeHtml(describeExpressionDetails(result)) : ''}`,
+        `${stepPrefix}${escapeHtml(resolutionExplanation)}${name} の中身を ${escapeHtml(beforeDisplay)} から ${escapeHtml(assigned)} に変えました。計算：${escapeHtml(result.readable)} = ${escapeHtml(assigned)}${details}`,
         true,
         resultArrayViews(result)
       );
@@ -2403,6 +2476,11 @@ function visualizeCodeUnchecked(trace = null){
     addAnalysis(analysis, node.endIndex + 1,
       'breakでこのループだけを終了し、ループの後の処理へ進みます。');
     return { status:'normal', exitReason:'break' };
+  }
+
+  function scanfControlStop(index){
+    return {status:'execution-stopped',stopIndex:index,stopKind:inputRequest ? 'waiting-input' : 'input-error',
+      reason:inputRequest ? 'scanfの入力を待っています。' : 'scanfの入力を確定できず、実行を停止しました。'};
   }
 
   function processSimpleLine(rawLine, index, insideIf = false, insideFor = false, insideWhile = false, allowConditionalArrayRead = false, loopControl = null){
@@ -2650,9 +2728,9 @@ function visualizeCodeUnchecked(trace = null){
           lineNo,
           `${escapeHtml(resolutionExplanation)}<code>${access.name}[${writeAccess.resolvedIndex}]</code> は配列 <code>${access.name}</code> の${writeAccess.resolvedIndex}番の要素です。その要素へ <code>${result.value}</code> を代入しました。`
         );
-        addStepWithExtra(expressionMetadata(result), 
+        addStepWithExtra(expressionMetadata({...result,castConversions:[...(location.access.castConversions || []),...(result.castConversions || [])]}),
           lineNo,
-          `${escapeHtml(resolutionExplanation)}代入元：${escapeHtml(expr)}（${escapeHtml(result.readable)} = ${result.value}）。代入先：${access.name}[${writeAccess.resolvedIndex}]。${previousValue === UNINITIALIZED ? "未初期化" : previousValue} → ${result.value}。${escapeHtml(describeExpressionDetails(result))}`,
+          `${escapeHtml(resolutionExplanation)}代入元：${escapeHtml(expr)}（${escapeHtml(result.readable)} = ${result.value}）。代入先：${access.name}[${writeAccess.resolvedIndex}]。${previousValue === UNINITIALIZED ? "未初期化" : previousValue} → ${result.value}。${escapeHtml(describeExplicitCastConversions(location.access))} ${escapeHtml(describeExpressionDetails(result))}`,
           true,
           makeArrayViews([...(result.arrayAccesses || []).map(a => ({...a, role:'代入元'})), {...writeAccess, ...(result.arrayAccesses?.length ? {role:'代入先'} : {})}])
         );
@@ -2677,15 +2755,7 @@ function visualizeCodeUnchecked(trace = null){
       hasSupportedArrayRead = true;
     }
 
-    const hasScanfCall = /^scanf\b/.test(structuralCode) || /\bscanf\s*\(/.test(structuralCode);
-    if(insideLoop && hasScanfCall && (insideIf || loopControl?.kind !== 'do-while')){
-      addAnalysis(analysis, lineNo, `${loopLabel}の本体内でscanfを使う形は現在未対応です。`);
-      addHint(hints, lineNo, `${loopLabel}内のscanfは未対応`, '現在のVisualizerでは、scanfはmain直下に置く場合だけ実行できます。');
-      warningLines.add(lineNo);
-      return 'execution-error';
-    }
-
-    if(!insideIf && hasScanfCall){
+    if(isScanfStatementCandidate(structuralCode)){
       function stopScanf(title, message){
         addAnalysis(analysis, lineNo, `${message} この行でプログラムの実行を停止します。`);
         addHint(hints, lineNo, title, message);
@@ -2701,17 +2771,15 @@ function visualizeCodeUnchecked(trace = null){
         );
       }
 
-      const scanfMatch = trimmed.match(/^scanf\s*\(\s*"(%d|%c|%f|%lf)"\s*,\s*&\s*([A-Za-z_]\w*)\s*\)\s*;$/);
-      if(!scanfMatch){
+      const scanfStatement = parseScanfStatement(trimmed);
+      if(!scanfStatement){
         return stopScanf(
           'このscanf形式は未対応',
           '現在は <code>scanf("%d", &amp;int変数);</code>、<code>scanf("%c", &amp;char変数);</code>、<code>scanf("%f", &amp;float変数);</code>、<code>scanf("%lf", &amp;double変数);</code> に対応しています。'
         );
       }
 
-      const specifier = scanfMatch[1];
-      const name = scanfMatch[2];
-      const targetType = { '%d':'int', '%c':'char', '%f':'float', '%lf':'double' }[specifier];
+      const {specifier,name,targetType} = scanfStatement;
       if(!hasOwnSymbol(variables, name)){
         return stopScanf(
           'scanfの変数が宣言されていません',
@@ -2725,55 +2793,21 @@ function visualizeCodeUnchecked(trace = null){
         return stopScanf('scanfの型が一致しません', message);
       }
 
-      // 数値は空行を読み飛ばし、%cは空白も含めた元の1行をそのまま読みます。
-      let inputIndex = scanfValueIndex;
-      if(specifier !== '%c'){
-        while(inputIndex < scanfValues.length && scanfValues[inputIndex].trim() === '') inputIndex++;
-      }
-      if(inputIndex >= scanfValues.length || (specifier === '%c' && scanfValues[inputIndex] === '')){
-        inputRequest = {
-          kind:'scanf', lineNo, specifier, target:name,
-          expectedType:targetType, ordinal:successfulScanfCount + 1
-        };
+      const consumed = consumeScanfInput(scanfValues,scanfValueIndex,scanfStatement,lineNo,successfulScanfCount+1);
+      if(consumed.request){
+        inputRequest = consumed.request;
         addAnalysis(analysis, lineNo, `変数 <code>${name}</code> に渡す入力値を待っています。`);
         addStep(lineNo, 'scanfの入力値を待っています。');
         return 'scanf-error';
       }
-
-      const inputText = specifier === '%c' ? scanfValues[inputIndex] : scanfValues[inputIndex].trim();
-      const validInput = specifier === '%d'
-        ? /^[-+]?\d+$/.test(inputText)
-        : specifier === '%c'
-          ? inputText.length === 1 && inputText.charCodeAt(0) <= 127
-        : /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(inputText);
-      if(!validInput){
-        return stopScanf(
-          specifier === '%c' ? 'scanfで文字を読み取れません' : specifier === '%d' ? 'scanfで整数を読み取れません' : 'scanfで小数を読み取れません',
-          specifier === '%c'
-            ? '%cでは1行に基本ASCIIの1文字だけを入力してください。引用符や複数文字は受け付けません。'
-            : specifier === '%d'
-            ? 'scanfで整数として読み取れない入力値です。1行に1つ、整数を入力してください。'
-            : 'scanfで数値として読み取れない入力値です。1行に1つ、整数または小数を入力してください。'
-        );
-      }
-
-      const inputValue = specifier === '%c' ? inputText.charCodeAt(0) : Number(inputText);
-      const converted = convertScalarValue(inputValue, targetType);
-      if(!converted.ok){
-        return stopScanf('scanfの入力値を確認', escapeHtml(converted.error));
-      }
-      scanfValueIndex = inputIndex + 1;
-      setScalarValue(name, converted.value);
+      if(consumed.error) return stopScanf(consumed.title,escapeHtml(consumed.error));
+      scanfValueIndex = consumed.nextIndex;
+      setScalarValue(name, consumed.value);
       successfulScanfCount++;
-      const scanfInputData = {
-        specifier, target:name, targetType,
-        rawInput:scanfValues[inputIndex],
-        inputLineIndex:inputIndex, // Display-only physical textarea row (zero-based).
-        inputDisplay:specifier === '%c' ? displayScalarValue(converted.value, 'char') : inputText,
-        storedDisplay:scalarDisplay(name)
-      };
+      const scanfInputData = consumed.input;
+      const inputText = scanfInputData.inputDisplay;
       if(specifier === '%c'){
-        const displayed = escapeHtml(displayScalarValue(converted.value, 'char'));
+        const displayed = escapeHtml(scanfInputData.storedDisplay);
         addAnalysis(analysis, lineNo, `入力文字 <code>${displayed}</code> をchar型の値として受け取り、変数 <code>${name}</code> に代入します。`);
         addStep(lineNo, `入力文字 ${displayed} を変数 ${name} に代入しました。`, true, [], null, scanfInputData);
         return;
@@ -3054,7 +3088,10 @@ function visualizeCodeUnchecked(trace = null){
           .map((specifier, i) => specifier.type === 'c' ? escapeHtml(displayScalarValue(values[i], 'char')) : null)
           .filter(value => value !== null);
         if(trace?.active) trace.recordPrintf(results);
-        addStepWithExtra({printfOutput:{text:formatted.text}}, 
+        const details = expressionMetadata({
+          castConversions:results.flatMap(result => result.castConversions || [])
+        });
+        addStepWithExtra({...details,printfOutput:{text:formatted.text}},
           lineNo,
           `${escapeHtml(resolutionExplanation)}画面に「${escapeHtml(visibleText)}」を表示しました。${charDescriptions.length ? ` 文字 ${charDescriptions.join('、')} を出力しました。` : ''}${results.some(r=>r.castConversions?.length || r.mathCalls?.length) ? ' '+escapeHtml(results.map(describeExpressionDetails).filter(Boolean).join(' ')) : ''}`,
           true,
@@ -3265,6 +3302,26 @@ function visualizeCodeUnchecked(trace = null){
     return inspectConditionalExpressionSyntax(code, true);
   }
 
+  function inspectNestedLoop(index, options){
+    const {containerEndIndex,mixedDepth,forDepth} = options;
+    if(mixedDepth > 12) return {ok:false,causeIndex:index,title:'制御構造の安全上限',message:'制御構造の入れ子は12階層までです。'};
+    const code = codeOutsideStringAndLineComment(executableLines[index]).trim();
+    const kind = /^do\b/.test(code) ? 'do-while' : /^for\b/.test(code) ? 'for' : 'while';
+    const node = kind === 'do-while' ? inspectSupportedDoWhile(index, options)
+      : kind === 'for' ? inspectSupportedFor(index,{...options,forDepth:forDepth+1})
+      : inspectSupportedWhile(index,null,options);
+    if(!node.ok) return node;
+    if(node.endIndex > containerEndIndex) return {ok:false,causeIndex:index,title:'ループの範囲を確認',message:'ループの終端が外側の本体からはみ出しています。'};
+    return {...node,loopKind:kind};
+  }
+
+  function executeNestedLoop(node){
+    if(node.loopKind === 'do-while') return executeDoWhile(node);
+    if(node.loopKind === 'while') return executeWhile(node);
+    assignForExplanationLabels(node);
+    return executeFor(node);
+  }
+
   function inspectSupportedIf(startIndex, options = {}){
     const containerEndIndex = Math.min(
       options.containerEndIndex ?? Math.max(startIndex, executionEndIndex - 1),
@@ -3331,12 +3388,11 @@ function visualizeCodeUnchecked(trace = null){
           );
         }
 
-        if(/^scanf\b/.test(structuralCode) || /\bscanf\s*\(/.test(structuralCode)){
-          return failure(
-            '分岐内のscanfは未対応',
-            'if側・else側の中にscanfがある形は現在未対応です。外側のif文全体は実行しません。',
-            index
-          );
+        if(isScanfStatementCandidate(structuralCode)){
+          if(!parseScanfStatement(executableLines[index].trim())){
+            return failure('scanfの形式を確認', '対応する書式と1つのスカラー変数を指定してください。', index);
+          }
+          continue;
         }
 
         if(looksLikeArrayDeclaration(structuralCode)){
@@ -3353,6 +3409,15 @@ function visualizeCodeUnchecked(trace = null){
             'このStageでは配列要素へアクセスできないため、外側のif文全体は実行しません。',
             index
           );
+        }
+
+        if(/^do\b/.test(structuralCode) || options.integrated && /^(?:for|while)\b/.test(structuralCode)){
+          const loop = inspectNestedLoop(index,{...options,containerEndIndex:safeEndIndex,
+            mixedDepth:(options.mixedDepth || 1)+1,forDepth:options.forDepth || 0});
+          if(!loop.ok) return failure(loop.title || 'ループの記述を確認',loop.message,loop.causeIndex);
+          nestedIfs.push(loop);
+          index = loop.endIndex;
+          continue;
         }
 
         const unsupportedControl = unsupportedControlInfo(structuralCode);
@@ -3447,7 +3512,7 @@ function visualizeCodeUnchecked(trace = null){
         for(let index = branch.bodyStartIndex; index < branch.endIndex; index++){
           const nested = nestedMap.get(index);
           if(nested){
-            const nestedCause = inspectChainSyntax(nested);
+            const nestedCause = nested.loopKind ? null : inspectChainSyntax(nested);
             if(nestedCause !== null) return nestedCause;
             index = nested.endIndex;
             continue;
@@ -3869,7 +3934,7 @@ function visualizeCodeUnchecked(trace = null){
     for(let index = startIndex; index < endIndex; index++){
       const nestedIf = nestedIfMap.get(index);
       if(nestedIf){
-        const nestedResult = executeIfNode(nestedIf, context);
+        const nestedResult = nestedIf.loopKind ? executeNestedLoop(nestedIf) : executeIfNode(nestedIf, context);
         if(nestedResult.status !== 'normal') return nestedResult;
         index = nestedIf.endIndex;
         continue;
@@ -3887,7 +3952,8 @@ function visualizeCodeUnchecked(trace = null){
       if(simpleResult === 'program-ended'){
         return { status:'program-ended', stopIndex:index };
       }
-      if(simpleResult === 'execution-error' || simpleResult === 'scanf-error' || simpleResult === 'array-error'){
+      if(simpleResult === 'scanf-error') return scanfControlStop(index);
+      if(simpleResult === 'execution-error' || simpleResult === 'array-error'){
         return {
           status:'execution-stopped',
           stopKind:'runtime-error',
@@ -3905,6 +3971,11 @@ function visualizeCodeUnchecked(trace = null){
       const nestedIf = nestedIfMap.get(index);
       if(nestedIf){
         addAnalysis(analysis, nestedIf.startIndex + 1, nestedReason);
+        if(nestedIf.loopKind){
+          markSkippedIfBody(nestedIf.startIndex + 1,nestedIf.endIndex + 1,false,reason);
+          index = nestedIf.endIndex;
+          continue;
+        }
         if(nestedIf.conditionalChain){
           for(const branch of nestedIf.conditionalChain.branches){
             if(branch.startIndex !== nestedIf.startIndex) addAnalysis(analysis, branch.startIndex + 1, nestedReason);
@@ -4162,7 +4233,7 @@ function visualizeCodeUnchecked(trace = null){
   }
 
   // main直下whileの本体全体を、最初の条件判定より前に検査します。
-  function inspectSupportedWhile(startIndex, postTest = null){
+  function inspectSupportedWhile(startIndex, postTest = null, options = {}){
     const range = postTest || findUnsupportedControlRange(startIndex);
     const safeEndIndex = Math.min(range.endIndex, Math.max(startIndex, executionEndIndex - 1));
     const structuralCode = codeOutsideStringAndLineComment(executableLines[startIndex]).trim();
@@ -4256,9 +4327,20 @@ function visualizeCodeUnchecked(trace = null){
       if(hasMultipleStatementsOnOneLine(trimmed)){
         return failure('while文の本体に1行で複数の文が書かれています。本体を部分実行せず、条件判定前に停止します。', 'while文本体の改行を確認', index);
       }
+      if(/^do\b/.test(structuralBodyCode) || (options.integrated || postTest) && /^(?:for|while)\b/.test(structuralBodyCode)){
+        const nested = inspectNestedLoop(index,{...options,integrated:true,containerEndIndex:bodyEndIndex-1,
+          mixedDepth:(options.mixedDepth || 1)+1,forDepth:options.forDepth || 0});
+        if(!nested.ok) return failure(nested.message,nested.title,nested.causeIndex);
+        bodyItems.push({type:'loop',node:nested});
+        index = nested.endIndex;
+        continue;
+      }
       if(/^if\b/.test(structuralBodyCode)){
         const ifNode = inspectSupportedIf(index, {
-          containerEndIndex:Math.max(index, bodyEndIndex - 1),
+          ...options,
+          containerEndIndex:bodyEndIndex-1,
+          integrated:options.integrated || !!postTest,
+          forDepth:options.forDepth,
           allowArrayRead:true,
           validateSimpleStatement:validateIfSimpleStatement
         });
@@ -4279,13 +4361,12 @@ function visualizeCodeUnchecked(trace = null){
       if(/^else\b/.test(structuralBodyCode)){
         return failure('対応するif文を安全に確定できないelseがあります。while文全体を実行しません。', 'このelse付きif文は未対応', index);
       }
-      if(/^scanf\b/.test(structuralBodyCode) || /\bscanf\s*\(/.test(structuralBodyCode)){
-        if(postTest && /^scanf\s*\(\s*"(%d|%c|%f|%lf)"\s*,\s*&\s*[A-Za-z_]\w*\s*\)\s*;$/.test(trimmed)){
-          bodyItems.push({type:'simple', index});
-          continue;
+      if(isScanfStatementCandidate(structuralBodyCode)){
+        if(!parseScanfStatement(trimmed)){
+          return failure('対応する書式と1つのスカラー変数を指定してください。', 'scanfの形式を確認', index);
         }
-        if(postTest) return failure('do-while本体直下のscanfには、対応する書式と1つのスカラー変数を指定してください。', 'scanfの形式を確認', index);
-        return failure('while文の本体内にscanfがあります。現在のVisualizerではwhile内scanfに対応していないため、while文全体を実行しません。', 'while文内のscanfは未対応', index);
+        bodyItems.push({type:'simple',index});
+        continue;
       }
       if((postTest ? /^(?:int|float|double|char)\b/ : /^int\b/).test(structuralBodyCode)){
         return failure('while文の本体内で変数を宣言する形は現在未対応です。while文全体を実行しません。', 'while文内の変数宣言は未対応', index);
@@ -4482,7 +4563,7 @@ function visualizeCodeUnchecked(trace = null){
     return { beginIteration, finishIteration, finalize };
   }
 
-  function inspectSupportedDoWhile(startIndex){
+  function inspectSupportedDoWhile(startIndex, options = {}){
     const structural = index => codeOutsideStringAndLineComment(executableLines[index] || '').trim();
     const opener = structural(startIndex);
     const braceIndex = opener === 'do' ? nextSignificantLine(startIndex + 1) : startIndex;
@@ -4506,7 +4587,7 @@ function visualizeCodeUnchecked(trace = null){
     }
     return inspectSupportedWhile(startIndex, {
       closed:true, endIndex, condition, bodyStartIndex:braceIndex + 1, bodyEndIndex:block.endIndex
-    });
+    },{...options,integrated:true});
   }
 
   function executeDoWhile(node){
@@ -4524,7 +4605,12 @@ function visualizeCodeUnchecked(trace = null){
         trace?.body('body-enter', iteration, lineNo);
         addStep(lineNo, 'doブロックを実行します。条件は本体の後で判定します。');
         for(const item of node.bodyItems){
-          const index = item.index;
+          const index = item.index ?? item.node.startIndex;
+          if(item.type === 'loop'){
+            const nested = executeNestedLoop(item.node);
+            if(nested.status !== 'normal') return result = nested;
+            continue;
+          }
           if(item.type === 'simple' && executableLines[index].trim() === '' && iteration > 1) continue;
           const outcome = item.type === 'if'
             ? executeIfNode(item.node, {insideWhile:true, stopOnRuntimeError:true, loopControl:context})
@@ -4536,10 +4622,12 @@ function visualizeCodeUnchecked(trace = null){
           }
           if(status === 'program-ended') return settle('program-ended', outcome?.stopIndex ?? index);
           if(status === 'scanf-error'){
-            return settle('scanf-stop', index, undefined, inputRequest ? 'waiting-input' : 'input-error');
+            result = scanfControlStop(index);
+            return result;
           }
-          if(['execution-error','array-error','execution-stopped'].includes(status)){
-            return settle('execution-stopped', outcome?.stopIndex ?? index, outcome?.stopKind || 'runtime-error');
+          if(status === 'execution-stopped') return result = outcome;
+          if(status === 'execution-error' || status === 'array-error'){
+            return settle('execution-stopped', index, status === 'array-error' ? 'array-error' : 'runtime-error');
           }
         }
 
@@ -4556,7 +4644,7 @@ function visualizeCodeUnchecked(trace = null){
         const nextAction = met ? (iteration === MAX_WHILE_ITERATIONS ? 'limit' : 'body') : 'exit';
         const comparison = evaluated.comparison;
         const decision = {
-          kind:'do-while', sourceId:context.sourceId, headerLineNo:conditionLine, depth:1,
+          kind:'do-while', sourceId:context.sourceId, headerLineNo:conditionLine, depth:context.depth,
           iteration, enteredCount:iteration, condition:node.condition, ...expressionMetadata(evaluated),
           comparison:comparison ? {
             left:{source:comparison.leftSource, display:comparison.leftDisplay, value:comparison.leftValue},
@@ -4703,7 +4791,12 @@ function visualizeCodeUnchecked(trace = null){
             explanationHistory.finalize();
             return { status:'program-ended', stopIndex:index };
           }
-          if(bodyResult === 'execution-error' || bodyResult === 'scanf-error' || bodyResult === 'array-error'){
+          if(bodyResult === 'scanf-error'){
+            explanationHistory.finishIteration(activeIteration);
+            explanationHistory.finalize();
+            return scanfControlStop(index);
+          }
+          if(bodyResult === 'execution-error' || bodyResult === 'array-error'){
             addAnalysis(analysis, index + 1, 'while文の本体で実行時エラーが発生したため、プログラム全体を停止します。');
             addStep(index + 1, 'while文の本体で処理を継続できないため、プログラムの実行を停止します。');
             explanationHistory.finishIteration(activeIteration);
@@ -4714,6 +4807,16 @@ function visualizeCodeUnchecked(trace = null){
               stopIndex:index,
               reason:'while文の本体で実行を停止したため、この行は実行されませんでした。'
             };
+          }
+          continue;
+        }
+
+        if(bodyItem.type === 'loop'){
+          const nested = executeNestedLoop(bodyItem.node);
+          if(nested.status !== 'normal'){
+            explanationHistory.finishIteration(activeIteration);
+            explanationHistory.finalize();
+            return nested;
           }
           continue;
         }
@@ -4735,6 +4838,11 @@ function visualizeCodeUnchecked(trace = null){
           return ifResult;
         }
         if(ifResult.status === 'execution-stopped'){
+          if(['waiting-input','input-error'].includes(ifResult.stopKind)){
+            explanationHistory.finishIteration(activeIteration);
+            explanationHistory.finalize();
+            return ifResult;
+          }
           addStep(ifResult.stopIndex + 1, 'while文の本体内のif文で処理を継続できないため、プログラムの実行を停止します。');
           explanationHistory.finishIteration(activeIteration);
           explanationHistory.finalize();
@@ -4858,9 +4966,20 @@ function visualizeCodeUnchecked(trace = null){
         continue;
       }
 
+      if(/^do\b/.test(structuralBodyCode) || (options.integrated || false) && /^(?:while)\b/.test(structuralBodyCode)){
+        const nested = inspectNestedLoop(index,{...options,integrated:true,containerEndIndex:safeEndIndex-1,
+          mixedDepth:(options.mixedDepth || 1)+1,forDepth:forDepth});
+        if(!nested.ok) return failure(nested.message,nested.title,nested.causeIndex);
+        bodyItems.push({type:'loop',node:nested});
+        index = nested.endIndex;
+        continue;
+      }
       if(/^if\b/.test(structuralBodyCode)){
         const ifNode = inspectSupportedIf(index, {
-          containerEndIndex:Math.max(index, safeEndIndex - 1),
+          ...options,
+          containerEndIndex:safeEndIndex-1,
+          integrated:options.integrated || false,
+          forDepth:forDepth,
           allowArrayRead:true,
           validateSimpleStatement:validateIfSimpleStatement
         });
@@ -4889,6 +5008,7 @@ function visualizeCodeUnchecked(trace = null){
         }
 
         const nestedForNode = inspectSupportedFor(index, {
+          ...options,
           forDepth:forDepth + 1,
           containerEndIndex:Math.max(index, safeEndIndex - 1)
         });
@@ -4910,8 +5030,12 @@ function visualizeCodeUnchecked(trace = null){
       if(hasMultipleStatementsOnOneLine(trimmed)){
         return failure('for文の本体に1行で複数の文が書かれています。本体を部分実行せず、この地点で停止します。', 'for文本体の改行を確認', index);
       }
-      if(/^scanf\b/.test(structuralBodyCode) || /\bscanf\s*\(/.test(structuralBodyCode)){
-        return failure('for文の本体内にscanfがあります。現在のVisualizerではfor内scanfに対応していないため、for文全体を実行しません。', 'for文内のscanfは未対応', index);
+      if(isScanfStatementCandidate(structuralBodyCode)){
+        if(!parseScanfStatement(trimmed)){
+          return failure('対応する書式と1つのスカラー変数を指定してください。', 'scanfの形式を確認', index);
+        }
+        bodyItems.push({type:'simple',index});
+        continue;
       }
       const nestedControl = unsupportedControlInfo(structuralBodyCode);
       if(nestedControl){
@@ -5353,7 +5477,12 @@ function visualizeCodeUnchecked(trace = null){
             explanationHistory.finalize();
             return { status:'program-ended', stopIndex:index };
           }
-          if(bodyResult === 'execution-error' || bodyResult === 'scanf-error'){
+          if(bodyResult === 'scanf-error'){
+            explanationHistory.finishIteration(activeIteration);
+            explanationHistory.finalize();
+            return scanfControlStop(index);
+          }
+          if(bodyResult === 'execution-error'){
             const runtimeErrorPrefix = node.explanationLabel
               ? forExplanationPrefix(node, '実行時エラー', parentLocation)
               : '';
@@ -5399,6 +5528,16 @@ function visualizeCodeUnchecked(trace = null){
           continue;
         }
 
+        if(bodyItem.type === 'loop'){
+          const nested = executeNestedLoop(bodyItem.node);
+          if(nested.status !== 'normal'){
+            explanationHistory.finishIteration(activeIteration);
+            explanationHistory.finalize();
+            return nested;
+          }
+          continue;
+        }
+
         const ifResult = executeIfNode(bodyItem.node, {
           insideFor:true,
           stopOnRuntimeError:true,
@@ -5416,6 +5555,11 @@ function visualizeCodeUnchecked(trace = null){
           return ifResult;
         }
         if(ifResult.status === 'execution-stopped'){
+          if(['waiting-input','input-error'].includes(ifResult.stopKind)){
+            explanationHistory.finishIteration(activeIteration);
+            explanationHistory.finalize();
+            return ifResult;
+          }
           addStep(ifResult.stopIndex + 1, 'for文の本体内のif文で処理を継続できないため、プログラムの実行を停止します。');
           explanationHistory.finishIteration(activeIteration);
           explanationHistory.finalize();
@@ -5490,15 +5634,8 @@ function visualizeCodeUnchecked(trace = null){
   let executionStop = null;
   // The public direct engine API observes the same math gate as RUN routing.
   if(containsMathFunctionCandidate(code) || /^\s*#\s*include\s*<math\.h>/m.test(codeWithoutComments(code))){
-    const previousFloatCast = normalFloatCastEnabled;
-    let catalog = null;
-    // Use the existing math grammar here, as RUN does before normal execution.
-    normalFloatCastEnabled = false;
-    try{
-      if(typeof FunctionPreflight !== 'undefined') catalog = FunctionPreflight.inspectFunctionStructure(code);
-    }finally{
-      normalFloatCastEnabled = previousFloatCast;
-    }
+    const catalog = typeof FunctionPreflight === 'undefined'
+      ? null : FunctionPreflight.inspectFunctionStructure(code);
     const errors=catalog?.diagnostics.filter(d=>d.severity==='error') || [{line:1,message:'数学組込の事前検査を利用できません。'}];
     if(errors.length){
       for(const error of errors){addHint(hints,error.line,'数学組込の事前検査で停止',escapeHtml(error.message));warningLines.add(error.line);}
@@ -5561,10 +5698,6 @@ function visualizeCodeUnchecked(trace = null){
       const outcome = executeDoWhile(node);
       if(outcome.status === 'program-ended'){
         programEndIndex = outcome.stopIndex;
-        break;
-      }
-      if(outcome.status === 'scanf-stop'){
-        scanfStopIndex = outcome.stopIndex;
         break;
       }
       if(outcome.status === 'execution-stopped'){
@@ -5682,6 +5815,10 @@ function visualizeCodeUnchecked(trace = null){
       programEndIndex = ifResult.stopIndex;
       break;
     }
+    if(ifResult.status === 'execution-stopped'){
+      executionStop = {index:ifResult.stopIndex,stopKind:ifResult.stopKind,reason:ifResult.reason};
+      break;
+    }
     index = block.endIndex;
   }
 
@@ -5718,6 +5855,7 @@ function visualizeCodeUnchecked(trace = null){
     }
   }
 
+  if(executionStop?.stopKind === 'waiting-input') executionStop = null;
   if(executionStop !== null && !recordingStop){
     for(let index = executionStop.index + 1; index < executionEndIndex; index++){
       addAnalysis(analysis, index + 1, executionStop.reason);

@@ -30,19 +30,22 @@ function createEngine(root,{limits,coreLimits}={}) {
     vm.runInContext(code,context,{filename:file,timeout:10000});
   }
   const observeNormal=new vm.Script('({log:visualizeCode(traceObserver), result:window.cVisualizerLiteResult})');
-  const executeCore=new vm.Script('FunctionExecutionCore.execute(traceSource,{input:traceInput})');
+  const executeCore=new vm.Script('FunctionExecutionCore.execute(traceSource,{input:traceInput},traceObserver)');
   const classify=new vm.Script('FunctionAssistRouting.classify(traceSource)');
   const tokenize=new vm.Script('tokenizeExpression(traceExpression)');
   return {
-    run(test, observer = null) {
+    run(test, observer = null, functionRecorder = null) {
       const {code,input='',route='normal'}=test;
       context.traceObserver=observer;
+      context.LiteFunctionTrace=functionRecorder;
       elements.get('codeInput').value=code;
       elements.set('scanfInput',{value:input});
       context.traceSource=code;
       context.traceInput=input;
-      if(route==='function') return {result:executeCore.runInContext(context,{timeout:5000})};
-      try{return observeNormal.runInContext(context,{timeout:5000});}
+      try{
+        if(route==='function') return {result:executeCore.runInContext(context,{timeout:5000})};
+        return observeNormal.runInContext(context,{timeout:5000});
+      }
       finally{context.traceObserver=null;}
     },
     tokenize(expression) {

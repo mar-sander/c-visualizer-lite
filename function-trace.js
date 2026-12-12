@@ -2,10 +2,10 @@
 const LiteFunctionTrace = (() => {
   'use strict';
   const common = typeof module === 'object' && module.exports ? require('./trace-core.js') : LiteTraceCore;
-  const {bytes,valueOf} = common;
+  const {bytes,valueOf,matchesInput} = common;
   const SCHEMA = 'lite-trace/2';
   const LOOP_SCHEMA = 'lite-trace/3';
-  const LOOP_KINDS = new Set(['loop-enter','for-init','loop-condition','update','for-update','loop-exit']);
+  const LOOP_KINDS = new Set(['loop-enter','for-init','loop-condition','update','for-update','loop-exit','body-enter','body-end']);
   const LIMITS = Object.freeze({events:4500, bytes:1048576, cells:80000, scopes:100});
   const DOCUMENT_BYTES = 1572864;
   const EVENT_BYTES = 262144;
@@ -20,13 +20,15 @@ const LiteFunctionTrace = (() => {
   const TABLE_CELLS = 200000;
   const TYPES = ['int','char','float','double'];
   const SIGNATURE = ['int','double'];
+  const RETURNS = ['int','float','double'];
+  const INPUT = {int:'%d',char:'%c',float:'%f',double:'%lf'};
   const IDENTITY = ['runId','revision','codeGeneration','inputGeneration'];
   const EXTRA = Object.freeze({
     declare:['writes'], assign:['writes'], call:['call'], arguments:['callId','parent','writes'],
     'branch-decision':['decision'], scanf:['input','writes'], 'input-wait':['request'],
     printf:['stdout'], return:['returning'], 'return-assign':['callId','writes'], 'program-end':[],
     'loop-enter':[], 'for-init':['writes'], 'loop-condition':['decision'],
-    update:['writes'], 'for-update':['writes'], 'loop-exit':['reason']
+    update:['writes'], 'for-update':['writes'], 'loop-exit':['reason'], 'body-enter':[], 'body-end':[]
   });
   const CUTS = ['event-cap','byte-cap','cell-cap','scope-cap','event-size','node-cap'];
   const OBSERVERS = new WeakMap(), RECORDS = new WeakMap();
@@ -79,7 +81,7 @@ const LiteFunctionTrace = (() => {
   function converted(source,destination) {
     const value=unpack(source[1]);
     if(destination==='int') return value===0?0:Math.trunc(value)||0;
-    return value;
+    return destination==='float'?Math.fround(value):value;
   }
   function freeze(value) {
     if(value && typeof value==='object' && !Object.isFrozen(value)){
@@ -110,8 +112,8 @@ const LiteFunctionTrace = (() => {
   }
   function requestMatches(request,line,ordinal) {
     return shape(request,['kind','lineNo','specifier','target','expectedType','ordinal']) && request.kind==='scanf' &&
-      request.lineNo===line && request.specifier==='%d' && name(request.target) &&
-      request.expectedType==='int' && request.ordinal===ordinal;
+      request.lineNo===line && TYPES.includes(request.expectedType) && request.specifier===INPUT[request.expectedType] &&
+      name(request.target) && request.ordinal===ordinal;
   }
   function matchesVariable(frame,id,source) {
     const stored=frame.get(id);
@@ -119,9 +121,14 @@ const LiteFunctionTrace = (() => {
   }
 
   function validVisit(loop, owner, callId){
-    return shape(loop,['sourceId','visitId','callId','control','iteration']) &&
-      int(loop.sourceId,0,MAX_SOURCE-1) && loop.visitId===owner+':'+loop.sourceId &&
-      loop.callId===callId && name(loop.control) && int(loop.iteration,0,MAX_LOOP_ITERATIONS+1);
+    const modern=Object.hasOwn(loop||{},'kind');
+    const prefix=owner+':'+loop?.sourceId;
+    return shape(loop,['sourceId','visitId','callId','control','iteration',...(modern?['kind','parent']:[])]) &&
+      int(loop.sourceId,0,MAX_SOURCE-1) && (modern?
+        typeof loop.visitId==='string' && loop.visitId.startsWith(prefix+':') && /^[1-9]\d*$/.test(loop.visitId.slice(prefix.length+1)) &&
+        ['for','while','do-while'].includes(loop.kind) && (loop.parent===null || text(loop.parent,MAX_SOURCE))
+        : loop.visitId===prefix) && loop.callId===callId &&
+      (loop.kind==='do-while'?loop.control==='do-while':name(loop.control)) && int(loop.iteration,0,MAX_LOOP_ITERATIONS+1);
   }
   function validPosition(position){
     return shape(position,['offset','line','column']) && int(position.offset,0,MAX_SOURCE) &&
@@ -143,7 +150,7 @@ const LiteFunctionTrace = (() => {
     checkedLimits(budget.limits);
     if(budget.events!==events.length || !Object.keys(LIMITS).every(key=>int(budget[key],0,budget.limits[key]))) invalid('budget count');
     const main=new Map(),known=new Set(),lifetimes=new Map(),visits=new Set(),sources=new Map(),totals=new Map();
-    let visit=null;
+    const stack=[];
     let locals=null,active='main',call=null,nextCall=1,lastInput=-1,ordinal=0,waiting=null,ended=false;
     let usedBytes=0,usedCells=0,entries=0,output=0;
     const comparison=(op,a,b)=>{
@@ -178,27 +185,42 @@ const LiteFunctionTrace = (() => {
         lifetimes.get(active).exit=e.seq;
         active='main';locals=null;
       }else if(e.scopeId!==active) invalid('active scope');
-      if(['call','scanf','input-wait','printf','program-end'].includes(flow) && active!=='main') invalid('main event');
+      if(['call','printf','program-end'].includes(flow) && active!=='main') invalid('main event');
       const frame=active==='main'?main:locals;
+      const visit=stack.at(-1);
       if(hasLoop || LOOP_KINDS.has(flow) || visit){
-        const loop=e.loop;
-        if(call?.phase!=='body' || !validVisit(loop,active,call.id) || !validRange(e.range,e.line)) invalid('loop identity');
+        const loop=e.loop, callId=call?.id ?? 0;
+        if(call && call.phase!=='body' || !validVisit(loop,active,callId) || !validRange(e.range,e.line)) invalid('loop identity');
         if(flow==='loop-enter'){
-          if(visit || visits.has(loop.visitId) || loop.iteration!==0 || e.range.start.offset!==loop.sourceId ||
-            frame.get(active+':'+loop.control)?.type!=='int') invalid('loop entry');
+          const kind=loop.kind ?? 'for';
+          if((loop.parent ?? null)!==(visit?.visitId ?? null) || visits.has(loop.visitId) ||
+            loop.iteration!==0 || e.range.start.offset!==loop.sourceId ||
+            kind==='for' && frame.get(active+':'+loop.control)?.type!=='int' ||
+            visit && (visit.phase!=='body' || e.range.start.offset<=visit.range.start.offset ||
+              e.range.end.offset>visit.range.end.offset)) invalid('loop entry');
           const previous=sources.get(loop.sourceId);
-          if(previous && (previous.control!==loop.control || previous.callee!==call.callee ||
-            previous.end!==e.range.end.offset)) invalid('loop source');
-          sources.set(loop.sourceId,{control:loop.control,callee:call.callee,end:e.range.end.offset});
-          visit={...loop,phase:'init',range:e.range};
+          if(previous && (previous.control!==loop.control || previous.owner!==active.split('#')[0] ||
+            previous.kind!==kind || previous.end!==e.range.end.offset)) invalid('loop source');
+          sources.set(loop.sourceId,{control:loop.control,owner:active.split('#')[0],kind,end:e.range.end.offset});
+          stack.push({...loop,phase:kind==='while'?'condition':'init',range:e.range});
           visits.add(loop.visitId);
         }else{
-          if(visit?.visitId!==loop.visitId || visit.control!==loop.control ||
+          const kind=visit?.kind ?? 'for',postTest=kind==='do-while';
+          if(visit?.visitId!==loop.visitId || visit.control!==loop.control || visit.kind!==loop.kind || visit.parent!==loop.parent ||
             e.range.start.offset<visit.range.start.offset || e.range.end.offset>visit.range.end.offset) invalid('loop owner');
-          const expected=visit.iteration+(flow==='loop-condition'?1:0);
+          const expected=visit.iteration+((postTest ? flow==='body-enter' : flow==='loop-condition')?1:0);
           if(loop.iteration!==expected) invalid('loop iteration');
-          if(flow==='for-init' && visit.phase==='init'){
+          if(flow==='for-init' && kind==='for' && visit.phase==='init'){
             if(e.writes?.[0]?.id!==active+':'+visit.control) invalid('loop control write');
+            visit.phase='condition';
+          }else if(flow==='body-enter' && (postTest && ['init','next'].includes(visit.phase) || kind==='while' && visit.phase==='before-body')){
+            if(postTest){
+              if((totals.get(loop.sourceId)||0)>=MAX_LOOP_ITERATIONS) invalid('loop entry count');
+              totals.set(loop.sourceId,(totals.get(loop.sourceId)||0)+1);
+            }
+            visit.iteration=expected;
+            visit.phase='body';
+          }else if(flow==='body-end' && kind!=='for' && visit.phase==='body'){
             visit.phase='condition';
           }else if(flow==='loop-condition' && visit.phase==='condition'){
             const d=e.decision, total=totals.get(loop.sourceId)||0;
@@ -212,33 +234,35 @@ const LiteFunctionTrace = (() => {
                 comparison(c.operator,unpack(c.left),unpack(c.right))!==d.result) invalid('loop comparison');
             }
             visit.iteration=expected;
-            visit.phase=d.next;
+            visit.phase=d.next==='body'?(postTest?'next':kind==='while'?'before-body':'body'):d.next;
             visit.conditionRange=e.range;
-            if(d.next==='body') totals.set(loop.sourceId,total+1);
-          }else if(flow==='for-update' && visit.phase==='body'){
+            if(!postTest && d.next==='body') totals.set(loop.sourceId,total+1);
+          }else if(flow==='for-update' && kind==='for' && visit.phase==='body'){
             if(e.writes?.[0]?.type!=='int') invalid('loop header update type');
             visit.phase='condition';
-          }else if(flow==='loop-exit' && visit.phase==='exit'){
-            if(e.reason!=='condition-false' || e.range.start.offset!==visit.conditionRange.start.offset ||
-              e.range.end.offset!==visit.conditionRange.end.offset) invalid('loop exit');
-            visit=null;
-          }else if(!(['assign','update'].includes(flow) && visit.phase==='body')) invalid('loop transition');
+          }else if(flow==='loop-exit'){
+            if(e.reason==='condition-false'){
+              if(visit.phase!=='exit' || e.range.start.offset!==visit.conditionRange.start.offset ||
+                e.range.end.offset!==visit.conditionRange.end.offset) invalid('loop exit');
+            }else if(!['break','return'].includes(e.reason) || visit.phase!=='body') invalid('loop exit');
+            stack.pop();
+          }else if(!(['assign','update','scanf','input-wait','branch-decision','printf'].includes(flow) && visit.phase==='body')) invalid('loop transition');
         }
       }
       if(flow==='call'){
         const c=e.call;
         if(!shape(c,['id','callee','scopeId','target','returnType','bindings']) || c.id!==nextCall++ || !int(c.id,1,100) ||
           !name(c.callee) || c.callee==='main' || c.scopeId!==c.callee+'#'+c.id || !name(c.target) ||
-          !SIGNATURE.includes(c.returnType) || !SIGNATURE.includes(main.get('main:'+c.target)?.type) ||
+          !RETURNS.includes(c.returnType) || !RETURNS.includes(main.get('main:'+c.target)?.type) ||
           !Array.isArray(c.bindings) || c.bindings.length>4) invalid('call identity');
         const parameters=new Set();
         for(const b of c.bindings){
           if(!shape(b,['expression','source','parameter','bound']) || !text(b.expression,2048) || !b.expression ||
-            !typed(b.source,SIGNATURE) || !typed(b.bound,SIGNATURE) || !name(b.parameter) || parameters.has(b.parameter) ||
+            !typed(b.source,RETURNS) || !typed(b.bound,SIGNATURE) || !name(b.parameter) || parameters.has(b.parameter) ||
             !Object.is(converted(b.source,b.bound[0]),unpack(b.bound[1]))) invalid('argument conversion');
           if(name(b.expression)){
             if(!matchesVariable(main,'main:'+b.expression,b.source)) invalid('argument source');
-          }else{
+          }else if(!/\(\s*(?:int|float|double)\s*\)/.test(b.expression)){
             // 実引数に許可された10進リテラルだけを検査する。式は再評価しない。
             const literal=b.expression;
             if(!/^(?:[+-]\s*)?(?:\d+\.\d*|\.\d+|\d+)$/.test(literal))invalid('argument literal');
@@ -268,7 +292,7 @@ const LiteFunctionTrace = (() => {
             if(w.id!==active+':'+b.parameter || w.type!==b.bound[0] ||
               !Object.is(unpack(w.after.value),unpack(b.bound[1]))) invalid('parameter write');
           }
-          if(flow==='return-assign' && (w.id!=='main:'+call.target || !SIGNATURE.includes(w.type) ||
+          if(flow==='return-assign' && (w.id!=='main:'+call.target || !RETURNS.includes(w.type) ||
             !Object.is(unpack(w.after.value),converted(call.returned,w.type)))) invalid('caller conversion');
           if(!same(w.before,w.after)){
             const d=e.delta[changed++];
@@ -283,8 +307,9 @@ const LiteFunctionTrace = (() => {
       if(flow==='return-assign')call=null;
       if(flow==='branch-decision'){
         const d=e.decision;
-        if(!call || call.phase!=='body' || !shape(d,['expression','evaluated','result','branch','comparison']) ||
-          !text(d.expression,2048) || !typed(d.evaluated,SIGNATURE) || d.result!==(unpack(d.evaluated[1])!==0) ||
+        const block=d.block===true;
+        if(!block && (!call || call.phase!=='body') || !shape(d,['expression','evaluated','result','branch','comparison',...(block?['block']:[])]) ||
+          !text(d.expression,2048) || !typed(d.evaluated) || d.result!==(unpack(d.evaluated[1])!==0) ||
           d.branch!==(d.result?'if':'else')) invalid('branch decision');
         if(d.comparison!==null){
           const c=d.comparison;
@@ -292,26 +317,25 @@ const LiteFunctionTrace = (() => {
             !num(c.left,'double') || !num(c.right,'double') || !text(c.leftSource,2048) || !text(c.rightSource,2048) ||
             comparison(c.operator,unpack(c.left),unpack(c.right))!==d.result) invalid('comparison');
         }
-        call.phase='branch';
+        if(!block) call.phase='branch';
       }
       if(flow==='return'){
         const r=e.returning;
         if(!call || active==='main' || !shape(r,['expression','source','converted']) || !text(r.expression,2048) ||
-          !typed(r.source,SIGNATURE) || !typed(r.converted,SIGNATURE) || r.converted[0]!==call.returnType ||
+          !typed(r.source) || !typed(r.converted,RETURNS) || r.converted[0]!==call.returnType ||
           !Object.is(converted(r.source,r.converted[0]),unpack(r.converted[1]))) invalid('callee return');
         if(name(r.expression) && !matchesVariable(frame,active+':'+r.expression,r.source))invalid('return source');
         call.phase='returned';call.returned=r.converted;
       }
       if(flow==='scanf'){
         const i=e.input,w=e.writes[0];
-        if(!shape(i,['raw','lineIndex','ordinal','specifier','target']) || i.specifier!=='%d' ||
-          !name(i.target) || 'main:'+i.target!==w.id || w.type!=='int' || !text(i.raw,MAX_SOURCE) ||
-          i.raw.includes('\n') || !/^[-+]?\d+$/.test(i.raw.trim()) || (Number(i.raw.trim())||0)!==w.after.value ||
-          !int(i.lineIndex,lastInput+1,MAX_SOURCE) || i.ordinal!==++ordinal) invalid('scanf input');
+        if(!shape(i,['raw','lineIndex','ordinal','specifier','target']) || i.specifier!==INPUT[w.type] ||
+          !name(i.target) || active+':'+i.target!==w.id || !text(i.raw,MAX_SOURCE) ||
+          !matchesInput(i.raw,w.type,w.after) || !int(i.lineIndex,lastInput+1,MAX_SOURCE) || i.ordinal!==++ordinal) invalid('scanf input');
         lastInput=i.lineIndex;
       }
       if(flow==='input-wait'){
-        if(!requestMatches(e.request,e.line,ordinal+1) || main.get('main:'+e.request.target)?.type!=='int') invalid('input request');
+        if(!requestMatches(e.request,e.line,ordinal+1) || frame.get(active+':'+e.request.target)?.type!==e.request.expectedType) invalid('input request');
         waiting=e.request;
       }
       if(flow==='printf' && (!text(e.stdout,MAX_OUTPUT) || (output+=e.stdout.length)>MAX_OUTPUT)) invalid('stdout');
@@ -321,8 +345,8 @@ const LiteFunctionTrace = (() => {
       usedBytes+=charge;
     }
     checkExecution(execution,coverage,events,active,call,nextCall-1,waiting,ended,ordinal);
-    if(coverage.complete && visit && !['error','safety-stop'].includes(execution.status)) invalid('unterminated loop');
-    if(coverage.complete && visit?.phase==='limit' &&
+    if(coverage.complete && stack.length && execution.status==='completed') invalid('unterminated loop');
+    if(coverage.complete && stack.at(-1)?.phase==='limit' &&
       (execution.status!=='safety-stop' || execution.diagnostic.code!=='FOR_ITERATION_LIMIT')) invalid('loop safety stop');
     if(usedCells!==budget.cells || usedBytes!==budget.bytes || entries!==budget.scopes ||
       coverage.reason==='event-cap' && budget.events!==budget.limits.events ||
@@ -347,10 +371,10 @@ const LiteFunctionTrace = (() => {
         coverage.complete && active!=='main' && d.callLine!==call?.line || !int(d.line,1,MAX_SOURCE+1) ||
         !(d.callLine===null || int(d.callLine,1,MAX_SOURCE+1)) || !text(d.functionName,MAX_SOURCE) || !/^[A-Za-z_]\w*$/.test(d.functionName)) invalid('terminal diagnostic');
     }else if(x.terminalStep!==null || x.diagnostic!==null || coverage.complete &&
-      (call!==null || x.attemptedCalls!==calls)) invalid('execution terminal');
+      (x.status==='completed' && call!==null || x.attemptedCalls!==calls)) invalid('execution terminal');
     if(x.status==='waiting-input'){
       if(!int(x.request?.lineNo,1,MAX_SOURCE+1) || !requestMatches(x.request,x.request.lineNo,x.request.ordinal) ||
-        !int(x.request.ordinal,ordinal+1,MAX_STEPS) || x.activeScopeId!=='main' ||
+        !int(x.request.ordinal,ordinal+1,MAX_STEPS) ||
         coverage.complete && !waiting || waiting && Object.keys(waiting).some(k=>waiting[k]!==x.request[k])) invalid('waiting end');
     }else if(x.request!==null || waiting || x.status==='completed' && x.activeScopeId!=='main') invalid('unexpected input state');
   }
@@ -408,7 +432,7 @@ const LiteFunctionTrace = (() => {
     if(kind==='branch-decision'){
       const d=step.branchDecision,c=d.comparison;
       event.decision={expression:d.condition,evaluated:[details.conditionType,valueOf(details.conditionValue)],
-        result:d.conditionMet,branch:d.selectedBranch,comparison:c?{operator:c.operator,
+        result:d.conditionMet,branch:d.selectedBranch,...(d.block?{block:true}:{}),comparison:c?{operator:c.operator,
           left:valueOf(c.leftValue),right:valueOf(c.rightValue),leftSource:c.leftSource,rightSource:c.rightSource}:null};
     }
     if(event.writes)event.delta=event.writes.filter(w=>!same(w.before,w.after)).map(w=>({id:w.id,cell:w.after}));
@@ -519,28 +543,41 @@ const LiteFunctionTrace = (() => {
   }
 
   // A row begins at a recorded decision and closes only at an observed update boundary.
+  function isLoopRow(event){
+    return event.kind==='loop-condition' || event.kind==='loop-exit' && event.loop.kind==='do-while' && event.reason==='break';
+  }
+
   function projectLoopRows(doc, fromSeq, toSeq, size, selected, pick){
-    const rows=[];
-    let row=null;
+    const rows=[], current=new Map(), body=new Map();
+    const complete=doc.coverage.complete;
     for(const event of doc.events){
-      if(!row && (rows.length>=size || event.seq>toSeq)) break;
+      const {loop}=event,id=loop?.visitId,kind=loop?.kind ?? 'for',postTest=kind==='do-while';
       const included=event.seq>=fromSeq && event.seq<=toSeq && rows.length<size;
-      if(event.kind==='loop-condition'){
+      if(event.kind==='body-enter') body.set(id,{bodyBefore:pick(event.scopeId)});
+      if(event.kind==='body-end') Object.assign(body.get(id),{bodyAfter:pick(event.scopeId),bodyEndSeq:event.seq});
+      if(isLoopRow(event)){
+        current.delete(id);
         if(included){
-          const {loop,decision}=event;
-          const next=decision.next;
-          const absence=next==='body'?(doc.coverage.complete?NOT_EVALUATED:UNRECORDED):NOT_EVALUATED;
-          row={seq:event.seq, visit:loop.visitId, candidate:loop.iteration,
-            iteration:next==='body'?loop.iteration:null, condition:decision.result,
-            source:{kind:'for'}, bodyEndSeq:null, updateSeq:null,
-            conditionAt:pick(event.scopeId), bodyAfter:absence, updateAfter:absence,
-            end:next==='limit'?'safety-limit':next==='exit'?'incomplete':
-              doc.coverage.complete?'aborted':'incomplete',
+          const next=event.decision?.next, breakExit=event.kind==='loop-exit';
+          const absence=next==='body' && !complete?UNRECORDED:NOT_EVALUATED;
+          const row={seq:event.seq,visit:id,candidate:loop.iteration,
+            iteration:next==='body'||postTest?loop.iteration:null,condition:event.decision?.result ?? null,
+            source:{kind,header:loop.sourceId,parent:loop.parent ?? null},bodyEndSeq:null,updateSeq:null,
+            conditionAt:breakExit?NOT_EVALUATED:pick(event.scopeId),bodyAfter:breakExit?pick(event.scopeId):absence,updateAfter:absence,
+            ...(postTest?body.get(id):{}),
+            end:breakExit?'break':next==='limit'?'safety-limit':postTest?(next==='exit'?'condition-false':'body-end'):
+              next==='exit'?'incomplete':complete?'aborted':'incomplete',
             flow:doc.execution.status==='completed'?{state:'visible',step:event.seq}:{state:'no-flow-step'}};
           rows.push(row);
-          if(next==='limit') row=null;
+          if(!postTest && next!=='limit') current.set(id,row);
         }
-      }else if(row && event.kind==='for-update'){
+      }
+      const row=current.get(id);
+      if(row && event.kind==='body-enter') row.bodyBefore=pick(event.scopeId);
+      if(row && event.kind==='body-end'){
+        Object.assign(row,body.get(id),{end:'body-end'});
+      }
+      if(row && event.kind==='for-update'){
         row.bodyAfter=pick(event.scopeId);
         row.bodyEndSeq=event.seq-1;
       }
@@ -551,10 +588,14 @@ const LiteFunctionTrace = (() => {
         row.updateAfter=pick(event.scopeId);
         row.updateSeq=event.seq;
         row.end='update';
-        row=null;
+        current.delete(id);
       }else if(row && event.kind==='loop-exit'){
-        row.end='condition-false';
-        row=null;
+        row.end=event.reason;
+        if(event.reason==='break') row.bodyAfter=pick(event.scopeId);
+      }else if(row && event.kind==='input-wait') row.end='waiting-input';
+      if(event.kind==='loop-exit'){
+        current.delete(id);
+        body.delete(id);
       }
     }
     return rows;
@@ -569,7 +610,7 @@ const LiteFunctionTrace = (() => {
       invalid('projection options');
     }
     const eligible=doc.events.filter(e=>e.seq>=fromSeq && e.seq<=toSeq &&
-      (table==='statements' || e.kind===(table==='loops'?'loop-condition':'call'))).length;
+      (table==='statements' || (table==='loops'?isLoopRow(e):e.kind==='call'))).length;
     const size=Math.min(limit,eligible);
     if(size*columns.length*(table==='loops'?3:2)>TABLE_CELLS)invalid('projection cells');
     const {known,lifetimes}=RECORDS.get(doc);

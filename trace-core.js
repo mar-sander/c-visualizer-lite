@@ -237,7 +237,7 @@ const LiteTraceCore = (() => {
       if(!shape(event.loop,['id','kind','header','end','parent','parentIteration']) || event.loop.id !== visits+1 ||
         !['while','for','do-while'].includes(event.loop.kind) || line !== event.loop.header || !integer(event.loop.end,line,2000) ||
         event.loop.parent !== (parent?.id ?? null) || event.loop.parentIteration !== (parent?.iteration ?? null) ||
-        parent && (parent.phase !== 'body' || parent.kind !== 'for' || event.loop.kind !== 'for' ||
+        parent && (parent.phase !== 'body' ||
           line <= parent.header || event.loop.end >= parent.end)) invalid('loop parent/visit');
       stack.push({...event.loop,iteration:null,phase:'init'});
       visits++;
@@ -273,7 +273,7 @@ const LiteTraceCore = (() => {
       loop.phase = 'ready';
     }else if(kind === 'loop-exit'){
       if(!loop || line !== loop.header || !EXIT.has(event.reason) ||
-        (['waiting-input','input-error'].includes(event.reason) && (loop.kind !== 'do-while' || loop.phase !== 'body')) ||
+        (['waiting-input','input-error'].includes(event.reason) && loop.phase !== 'body') ||
         (event.reason === 'condition-false' && loop.phase !== 'exit') ||
         (loop.phase === 'exit' && event.reason !== 'condition-false') ||
         (event.reason === 'break' && loop.phase !== 'break') ||
@@ -320,7 +320,7 @@ const LiteTraceCore = (() => {
       if(event.kind === 'scanf'){
         const input=event.input;
         const write=event.writes?.[0];
-        if((event.path.length && stack.at(-1)?.kind !== 'do-while') || !shape(input,['specifier','target','type','raw','lineIndex','ordinal']) || input.target !== write?.name ||
+        if(!shape(input,['specifier','target','type','raw','lineIndex','ordinal']) || input.target !== write?.name ||
           input.type !== write?.type || input.specifier !== {int:'%d',char:'%c',float:'%f',double:'%lf'}[input.type] ||
           !text(input.raw,60000) || !matchesInput(input.raw,input.type,write.after) || input.ordinal !== ++inputOrdinal ||
           !integer(input.lineIndex,lastInputLine+1,60000)) invalid('scanf input');
@@ -328,7 +328,7 @@ const LiteTraceCore = (() => {
       }else if(own(event,'input')) invalid('input context');
       if(event.kind === 'input-wait'){
         const request=event.request;
-        if((event.path.length && stack.at(-1)?.kind !== 'do-while') || !shape(request,['specifier','target','type','ordinal']) || !name(request.target) ||
+        if(!shape(request,['specifier','target','type','ordinal']) || !name(request.target) ||
           request.specifier !== {int:'%d',char:'%c',float:'%f',double:'%lf'}[request.type] ||
           request.ordinal !== inputOrdinal+1 || state.get('main:'+request.target)?.type !== request.type) invalid('input request');
         inputWaitLine = event.line;
@@ -357,7 +357,7 @@ const LiteTraceCore = (() => {
         if(stack.at(-1).kind==='for') forEntries.set(event.line,(forEntries.get(event.line)||0)+1);
       }
       if(event.kind==='loop-exit'){
-        if(doc.coverage.complete && closing.iteration >= 7){
+        if(doc.coverage.complete && closing.kind !== 'do-while' && closing.iteration >= 7){
           const key=closing.kind+':'+closing.header;
           if(!closedIterations.has(key)) closedIterations.set(key,[]);
           closedIterations.get(key).push(closing.iteration);
@@ -437,9 +437,13 @@ const LiteTraceCore = (() => {
       !integer(limit,0,LIMITS.events)) invalid('projection options');
     const first = Math.min(doc.events.length,fromSeq-1);
     const last = Math.min(doc.events.length,toSeq);
+    const postTestVisits = table==='loops' ? new Set(doc.events.filter(event=>
+      event.kind==='loop-enter' && event.loop.kind==='do-while').map(event=>event.loop.id)) : null;
     let matchingRows=0;
     for(let index=first; index<last; index++){
-      if(table === 'statements' || doc.events[index].kind === 'loop-condition') matchingRows++;
+      const event=doc.events[index];
+      if(table==='statements' || event.kind==='loop-condition' ||
+        event.kind==='break' && postTestVisits.has(event.path.at(-1)?.id)) matchingRows++;
     }
     const rowCount=Math.min(matchingRows,limit);
     if(rowCount * columns.length * (table === 'loops' ? 4 : 2) > MAX_PROJECT_CELLS) invalid('projection cells');
@@ -490,6 +494,11 @@ const LiteTraceCore = (() => {
               event.decision.next === 'limit' ? 'safety-limit' : 'body-end'
           });
         }
+        if(event.kind==='break' && selected){
+          rows.push({visit,source:loop.meta,seq:event.seq,candidate:event.iteration,iteration:event.iteration,
+            condition:null,conditionAt:UNEVALUATED,bodyBefore:loop.postBody.bodyBefore,
+            bodyAfter:pick(),bodyEndSeq:event.seq,updateAfter:UNEVALUATED,updateSeq:null,end:'break'});
+        }
         if(event.kind === 'loop-exit') loops.delete(visit);
         continue;
       }
@@ -533,6 +542,6 @@ const LiteTraceCore = (() => {
       execution:doc.execution,coverage:doc.coverage,range:{fromSeq,toSeq,limit,truncated:rowCount<matchingRows},rows});
   }
 
-  return Object.freeze({SCHEMA,LIMITS,MAX_DOCUMENT_BYTES,MAX_EVENT_BYTES,MAX_FLOW,MAX_CELLS,bytes,valueOf,checkLimits,parse,finish,project,isRecord});
+  return Object.freeze({SCHEMA,LIMITS,MAX_DOCUMENT_BYTES,MAX_EVENT_BYTES,MAX_FLOW,MAX_CELLS,bytes,valueOf,checkLimits,parse,finish,project,isRecord,matchesInput});
 })();
 if(typeof module === 'object' && module.exports) module.exports = LiteTraceCore;

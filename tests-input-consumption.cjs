@@ -48,7 +48,7 @@ function pixel(buffer,x,y){const p=PNG.sync.read(buffer),i=(Math.floor(y)*p.widt
   ['overflow conversion',code,'9'.repeat(400),[]],
   ['no scanf',main('printf("OK");'),'10\n20',[]],
   ['branch not entered',main('int a;\nif(0){\nscanf("%d", &a);\n}'),'10',[]],
-  ['existing unsupported loop scanf stays pending',main('int i,a;\nfor(i=0;i<2;i++){\nscanf("%d", &a);\n}'),'7\n7\n7',[]]
+  ['loop scanf consumes consecutive physical rows and leaves surplus pending',main('int i,a;\nfor(i=0;i<2;i++){\nscanf("%d", &a);\n}'),'7\n7\n7',[0,1]]
  ];
  for(const [name,c,value,expected]of cases)await test(name+'; physical row and engine equivalence',async()=>{
   const result=await run(c,value);assert.deepEqual(await marks(),expected);
