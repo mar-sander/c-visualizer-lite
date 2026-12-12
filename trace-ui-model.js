@@ -76,7 +76,7 @@ const TraceNotebook = (() => {
     }
     const references = new Set();
     for(const [expression,seq] of expressions){
-      const parsed = tokenize?.(expression);
+      const parsed = tokenize?.(expression, true);
       if(!parsed?.ok) return null;
       const {tokens}=parsed;
       for(const [index,token] of tokens.entries()){
@@ -220,6 +220,15 @@ const TraceNotebook = (() => {
     function cell(row,id){
       if(row.source.kind==='do-while') return row.end==='break'
         ? {value:row.bodyAfter[id],point:'break時 '} : {value:row.conditionAt[id],point:'後判定時 '};
+      if(row.source.kind==='while'){
+        const before=row.conditionAt[id];
+        if(row.next!=='body') return {value:before,point:'判定時 '};
+        const after=row.bodyAfter[id];
+        if(!after) return {value:before,point:'判定時 ',note:row.end==='incomplete'?'本体終了は未収録':'本体後の値は未確定'};
+        const label=row.end==='return'?'return時':row.end==='break'?'break時':'本体後';
+        return same(before,after) ? {value:before,point:'判定時と'+label+' ',note:'変更なし'}
+          : {value:before,transition:{value:after,label}};
+      }
       if(row.next!=='body') return {value:row.conditionAt[id],note:'判定時'};
       if(row.bodyEndSeq===null) return {value:row.bodyAfter,note:row.end==='incomplete'?'本体終了は未収録':'本体後の値は未確定'};
       const value=row.bodyAfter[id]||row.bodyAfter;
@@ -227,7 +236,7 @@ const TraceNotebook = (() => {
       return {value,update:update && !same(value,update)?update:null};
     }
     return {info,roots,visits:roots,page,exit,cell,PAGE,
-      columnTime:(visit,id)=>visit.kind==='do-while'?'後判定時':visit.writes.has(id)?'本体後':'本体後／判定時',
+      columnTime:(visit,id)=>visit.kind==='do-while'?'後判定時':visit.kind==='while'?'判定時 → 本体後':visit.writes.has(id)?'本体後':'本体後／判定時',
       label:id=>declarations.get(id)?.name||label(id)};
   }
 
@@ -352,11 +361,12 @@ const TraceNotebook = (() => {
         }
         if(row.condition !== decision.result) throw Error('Inconsistent condition result');
         const displayed=conditionText(decision);
-        const expression=visit.kind==='do-while' ? decision.expression :
+        const evaluated=visit.kind==='do-while' ? decision.expression :
           visit.kind==='while' && displayed===decision.expression && !decision.comparison
           ? displayed+' → '+text({state:'value',value:decision.value}) : displayed;
         return {
-          ...row, next:decision.next, expression,
+          ...row, next:decision.next,
+          expression:decision.shortCircuit ? evaluated+'（短絡：'+decision.shortCircuit.join('、')+' の右辺は未評価）' : evaluated,
           ...(visit.kind==='while' ? {changedWrites:group?.changedWrites,
             returnObserved:visit.returnSeq>row.seq && row.seq===visit.conditions.at(-1).event.seq} : {}),
           originalExpression:event.decision.expression, children:row.iteration ? group?.children || [] : [],

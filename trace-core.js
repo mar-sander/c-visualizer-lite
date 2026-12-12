@@ -142,6 +142,17 @@ const LiteTraceCore = (() => {
        coverage.reason==='byte-cap' && budget.limits.bytes-budget.bytes>=MAX_EVENT_BYTES) invalid('cutoff budget');
   }
 
+  // Only resolved destinations (e.g. a[2]) can match a declared cell.
+  function inputTarget(target, type, state){
+    return typeof target === 'string' && TYPES.has(type) &&
+      (!target.includes('[') || type === 'int') && identifier('main:'+target) && state.get('main:'+target)?.type === type;
+  }
+
+  function writesArray(event){
+    return event.kind === 'array-write' ||
+      (event.kind === 'scanf' && event.writes?.[0]?.index !== undefined);
+  }
+
   function applyWrites(event,state,arrays){
     const {kind,writes,delta} = event;
     if(!MUTATIONS.has(kind)){
@@ -154,14 +165,14 @@ const LiteTraceCore = (() => {
     for(const [index,write] of writes.entries()){
       if(!shape(write,['id','name','type','before','after'],['index']) || !name(write.name) ||
         !TYPES.has(write.type) || !typed(write.before,write.type,true) || !typed(write.after,write.type) ||
-        own(write,'index') && (!integer(write.index,0,99) || write.type !== 'int') ||
+        own(write,'index') && (!integer(write.index,0,99) || !(write.type === 'int' || write.type === 'float' && kind !== 'scanf')) ||
         write.id !== 'main:'+write.name+(own(write,'index') ? '['+write.index+']' : '')) invalid('typed write');
       const array = own(write,'index');
       const declaration = kind === 'array-declare' || kind === 'declare';
-      if(array !== (kind === 'array-declare' || kind === 'array-write')) invalid('write kind');
-      if(kind === 'array-declare' && (write.index !== index || write.name !== writes[0].name || arrays.has(write.name) ||
+      if(array !== (kind === 'array-declare' || writesArray(event))) invalid('write kind');
+      if(kind === 'array-declare' && (write.index !== index || write.type !== writes[0].type || write.name !== writes[0].name || arrays.has(write.name) ||
         state.has('main:'+write.name))) invalid('array declaration');
-      if(kind === 'array-write' && !(arrays.get(write.name) > write.index)) invalid('array write bounds');
+      if(writesArray(event) && !(arrays.get(write.name) > write.index)) invalid('array write bounds');
       if(kind === 'declare' && arrays.has(write.name)) invalid('name already used by array');
       const old = state.get(write.id);
       if(declaration === Boolean(old) || (old && old.type !== write.type) || !same(write.before,old?.cell || ABSENT) ||
@@ -180,9 +191,11 @@ const LiteTraceCore = (() => {
 
   function checkCondition(event){
     const d = event.decision;
-    if(!shape(d,['expression','result','value','type'],['next','comparison','cast','math','selected','chainIndex']) ||
+    if(!shape(d,['expression','result','value','type'],['next','comparison','cast','math','selected','chainIndex','shortCircuit']) ||
       !text(d.expression,60000) || typeof d.result !== 'boolean' || !TYPES.has(d.type) ||
       !packedNumber(d.value,d.type) || d.result !== (d.value !== 0 && !negativeZero(d.value))) invalid('condition value');
+    if(own(d,'shortCircuit') && (!Array.isArray(d.shortCircuit) || !integer(d.shortCircuit.length,1,128) ||
+      d.shortCircuit.some(op => (op !== '&&' && op !== '||') || !d.expression.includes(op)))) invalid('short circuit');
     if(event.kind === 'loop-condition'){
       if(!['body','exit','limit'].includes(d.next) || d.result === (d.next === 'exit')) invalid('condition action');
     }else if(own(d,'next') || own(d,'selected') && !(d.result
@@ -193,27 +206,30 @@ const LiteTraceCore = (() => {
 
   function checkAccesses(event,state,arrays){
     if(event.accesses === undefined){
-      if(own(event,'accessOrder') || event.kind === 'array-write') invalid('missing array access');
+      if(own(event,'accessOrder') || writesArray(event)) invalid('missing array access');
       return;
     }
     if(!['evaluation','array-view'].includes(event.accessOrder) || !Array.isArray(event.accesses) ||
       !integer(event.accesses.length,1,256)) invalid('access list');
+    if(event.kind === 'scanf' && (!writesArray(event) || event.accesses.length !== 1)) invalid('scanf array access');
     for(const access of event.accesses){
       if(!shape(access,['name','index','mode','value'],['expression','before']) || !name(access.name) ||
         !integer(access.index,0,99) || !(arrays.get(access.name)>access.index) ||
-        !['read','write'].includes(access.mode) || !packedNumber(access.value,'int') ||
+        !['read','write'].includes(access.mode) ||
         own(access,'expression') && !text(access.expression,2048)) invalid('array access');
       const id = 'main:'+access.name+'['+access.index+']';
+      const slot = state.get(id);
+      const observed = {state:'value',value:access.value};
+      if(!slot || !packedNumber(access.value,slot.type)) invalid('array access type');
       if(access.mode === 'read'){
-        const cell = state.get(id)?.cell;
-        if(cell?.state !== 'value' || !Object.is(cell.value,access.value) || own(access,'before')) invalid('array read value');
+        if(!same(slot.cell,observed) || own(access,'before')) invalid('array read value');
       }else{
         const written = event.writes?.[0];
-        if(event.kind !== 'array-write' || written?.id !== id || !typed(access.before,'int') ||
-          !same(written.before,access.before) || written.after.value !== access.value) invalid('array write access');
+        if(!writesArray(event) || written?.id !== id || !typed(access.before,slot.type) ||
+          !same(written.before,access.before) || !same(written.after,observed)) invalid('array write access');
       }
     }
-    if(event.kind === 'array-write' && (event.accesses.at(-1)?.mode !== 'write' ||
+    if(writesArray(event) && (event.accesses.at(-1)?.mode !== 'write' ||
       event.accesses.filter(access=>access.mode === 'write').length !== 1)) invalid('array write access order');
   }
 
@@ -320,7 +336,8 @@ const LiteTraceCore = (() => {
       if(event.kind === 'scanf'){
         const input=event.input;
         const write=event.writes?.[0];
-        if(!shape(input,['specifier','target','type','raw','lineIndex','ordinal']) || input.target !== write?.name ||
+        if(!shape(input,['specifier','target','type','raw','lineIndex','ordinal']) ||
+          !inputTarget(input.target,input.type,state) || 'main:'+input.target !== write?.id ||
           input.type !== write?.type || input.specifier !== {int:'%d',char:'%c',float:'%f',double:'%lf'}[input.type] ||
           !text(input.raw,60000) || !matchesInput(input.raw,input.type,write.after) || input.ordinal !== ++inputOrdinal ||
           !integer(input.lineIndex,lastInputLine+1,60000)) invalid('scanf input');
@@ -328,9 +345,9 @@ const LiteTraceCore = (() => {
       }else if(own(event,'input')) invalid('input context');
       if(event.kind === 'input-wait'){
         const request=event.request;
-        if(!shape(request,['specifier','target','type','ordinal']) || !name(request.target) ||
+        if(!shape(request,['specifier','target','type','ordinal']) || !inputTarget(request.target,request.type,state) ||
           request.specifier !== {int:'%d',char:'%c',float:'%f',double:'%lf'}[request.type] ||
-          request.ordinal !== inputOrdinal+1 || state.get('main:'+request.target)?.type !== request.type) invalid('input request');
+          request.ordinal !== inputOrdinal+1) invalid('input request');
         inputWaitLine = event.line;
       }else if(own(event,'request')) invalid('request context');
       if(event.kind === 'program-end') programEnded = true;

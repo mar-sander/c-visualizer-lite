@@ -222,7 +222,7 @@ async function modelChecks(){
     assert.equal(run.product.diagnostics.length,0);
     assert.equal(run.record.events.filter(e=>e.kind==='update').length,1);
   });
-  for(const statement of ['i -= d * 2;','i += d + 1;','i *= 2;','i /= 2;','i %= 2;','i = d++;','i += ;','a[0]++;','(*p)++;']){
+  for(const statement of ['i -= d * 2;','i += d + 1;','i *= 2;','i /= 2;','i %= 2;','i = d++;','i += ;','a[i++]++;','(*p)++;']){
     await check('未選択枝の対象外構文を事前拒否 '+statement,()=>{
       const run=regular('int i=9,d=2;\nfor(i=0;i<0;i++){\n    if(0){\n        '+statement+'\n    }\n}\nprintf("AFTER");');
       assert.equal(value(run,'i'),'9');

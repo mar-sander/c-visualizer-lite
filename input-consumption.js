@@ -1,6 +1,11 @@
 /* Display only. The native textarea owns all text, editing, selection and IME.
    A hidden mirror measures soft wraps; only the textarea background is painted. */
 'use strict';
+// Expand the input timeline for display without adding selectable FLOW steps.
+function inputDisplaySteps(steps){
+  return steps.flatMap(step => step.omittedInputs ? [...step.omittedInputs, step] : [step]);
+}
+
 class InputConsumptionView {
   constructor(input, getCode){
     this.input = input;
@@ -45,7 +50,7 @@ class InputConsumptionView {
   commit(result, code, input){
     if(code !== this.getCode() || input !== this.input.value) return;
     const lines = input.split('\n');
-    this.rows = new Set((result?.steps || []).flatMap(step => {
+    this.rows = new Set(inputDisplaySteps(result?.steps || []).flatMap(step => {
       const data = step.scanfInput, row = data?.inputLineIndex;
       return Number.isInteger(row) && row >= 0 && row < lines.length &&
         lines[row] !== '' && lines[row] === data.rawInput ? [row] : [];

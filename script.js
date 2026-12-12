@@ -97,18 +97,19 @@ function parseSupportedArrayAccess(text){
   };
 }
 
-// Stage 1Aで正式対応する、main直下の1次元int配列宣言だけを読み取ります。
+// main直下の1次元配列宣言を読み取ります。
 function parseArrayDeclaration(text){
   const trimmed = String(text).trim();
   if(!looksLikeArrayDeclaration(trimmed)) return { matched:false };
 
   const typeMatch = trimmed.match(/^(int|char|float|double)\b/);
-  if(typeMatch?.[1] !== 'int'){
+  const type = typeMatch?.[1];
+  if(type !== 'int' && type !== 'float'){
     return {
       matched:true,
       ok:false,
       title:'この型の配列は未対応',
-      message:'現在のVisualizerでは、基本的な1次元int配列だけに対応しています。'
+      message:'現在のVisualizerでは、基本的な1次元int・float配列だけに対応しています。'
     };
   }
 
@@ -117,12 +118,12 @@ function parseArrayDeclaration(text){
       matched:true,
       ok:false,
       title:'2次元以上の配列は未対応',
-      message:'現在のVisualizerでは、角かっこを1組だけ使う基本的な1次元int配列に対応しています。'
+      message:'現在のVisualizerでは、角かっこを1組だけ使う基本的な1次元int・float配列に対応しています。'
     };
   }
 
   const match = trimmed.match(
-    /^int\s+([A-Za-z_]\w*)\s*\[\s*([^\]]*)\s*\]\s*(?:=\s*\{([^{}]*)\})?\s*;$/
+    /^(?:int|float)\s+([A-Za-z_]\w*)\s*\[\s*([^\]]*)\s*\]\s*(?:=\s*\{([^{}]*)\})?\s*;$/
   );
   if(!match){
     return {
@@ -169,6 +170,7 @@ function parseArrayDeclaration(text){
       matched:true,
       ok:true,
       name,
+      type,
       length,
       values:Array(length).fill(UNINITIALIZED),
       initializerCount:0,
@@ -183,14 +185,14 @@ function parseArrayDeclaration(text){
       matched:true,
       ok:false,
       title:'initializerの値を確認',
-      message:'initializerには整数を1つ以上書き、末尾にはカンマを付けないでください。'
+      message:'initializerには' + (type === 'int' ? '整数' : '数値') + 'を1つ以上書き、末尾にはカンマを付けないでください。'
     };
   }
   if(items.some(item => /^[+-]?0\d+$/.test(item))){
     return { matched:true, ok:false, title:'8進整数表記は未対応',
       message:'先頭0が付く複数桁の整数は未対応です。整数は10進表記で書いてください。' };
   }
-  if(items.some(item => !isSimpleIntegerLiteral(item))){
+  if(type === 'int' && items.some(item => !isSimpleIntegerLiteral(item))){
     return {
       matched:true,
       ok:false,
@@ -207,13 +209,28 @@ function parseArrayDeclaration(text){
     };
   }
 
-  const values = items.map(item => normalizeIntegerZero(Number(item)));
+  const values = [];
+  for(const item of items){
+    if(type === 'int'){
+      values.push(normalizeIntegerZero(Number(item)));
+      continue;
+    }
+    if(!isSimpleIntegerLiteral(item) && !/^[+-]?(?:\d+\.\d*|\.\d+)[fF]?$/.test(item)){
+      return { matched:true, ok:false, title:'float配列の初期値を確認',
+        message:'符号付きの10進整数か、小数点を含む数値を並べてください。小数にはfまたはFを付けられます。' };
+    }
+    const literal = evaluateArithmeticExpression(item, Object.create(null));
+    const stored = literal.ok ? convertScalarValue(literal.value, type) : literal;
+    if(!stored.ok) return { matched:true, ok:false, title:'float配列の初期値を確認', message:stored.error };
+    values.push(stored.value);
+  }
   while(values.length < length) values.push(0);
 
   return {
     matched:true,
     ok:true,
     name,
+    type,
     length,
     values,
     initializerCount:items.length,
@@ -646,6 +663,14 @@ function parseMultipleScalarDeclaration(text){
     declarators.push({ name:declarator[1], expr:declarator[2] });
   }
   return { matched:true, ok:true, type, declarators };
+}
+
+// Standalone only. Never used as a value, an index or a for update clause.
+function parseArrayPostfix(text){
+  const match = /^([A-Za-z_]\w*\s*\[[^\[\]]+\])\s*(\+\+|--)\s*;$/.exec(text);
+  if(!match) return null;
+  const access = parseSupportedArrayAccess(match[1]);
+  return access ? {access, operator:match[2], amount:match[2] === '++' ? 1 : -1} : null;
 }
 
 // ++ / -- / += / -= を、for専用ではない共通の変数更新として読み取ります。
@@ -1138,16 +1163,17 @@ function splitArgs(text){
   return result;
 }
 
-function tokenizeExpression(expr){
+function tokenizeExpression(expr, logical = false){
   const tokens = [];
   // 小数点とf/F suffixを数値の一部として読み取ります。指数表記は今回の範囲外です。
-  const regex = /\s*('(?:\\.|[^'\\])*'|[A-Za-z_]\w*\s*\[\s*[^\[\]]+?\s*\]|(?:\d+\.\d*|\.\d+)(?:[fF])?|\d+|[A-Za-z_]\w*|[()+\-*/%])\s*/g;
+  const regex = /\s*('(?:\\.|[^'\\])*'|[A-Za-z_]\w*\s*\[\s*[^\[\]]+?\s*\]|(?:\d+\.\d*|\.\d+)(?:[fF])?|\d+|[A-Za-z_]\w*|&&|\|\||<=|>=|==|!=|[!<>]|[()+\-*/%])\s*/g;
   let match;
   let consumed = '';
   while((match = regex.exec(expr)) !== null){
     if(/^0\d+$/.test(match[1])){
       return { ok:false, tokens:[], error:'先頭0が付く複数桁の整数（8進整数表記）は現在未対応です。10進表記で書いてください。' };
     }
+    if(!logical && /^[!<>=&|]/.test(match[1])) return {ok:false,tokens:[],error:'対応していない文字が式に含まれています。'};
     tokens.push(match[1]);
     consumed += match[0];
   }
@@ -1236,16 +1262,19 @@ function displayScalarValue(value, type){
 
 function containsMathFunctionCandidate(code){
   const text=codeWithoutComments(code).split('\n').map(codeOutsideStringAndLineComment).join('\n');
-  return /\b(?:sin|cos|tan)\b/.test(text);
+  return SafeMathBuiltins.containsName(text);
 }
 function describeMathCalls(result){
-  return (result.mathCalls || []).map(c => `数学組込：${c.name}(${c.argumentExpression})、引数 ${c.argumentType} ${c.argumentDisplay} → double ${c.argumentDouble}、戻り値 double ${c.resultDisplay}（ラジアン入力）。`).join(' ');
+  return (result.mathCalls || []).map(c => {
+    const note = c.name === 'sqrt' ? '平方根' : c.name === 'atan' ? 'ラジアン出力' : 'ラジアン入力';
+    return `数学組込：${c.name}(${c.argumentExpression})、引数 ${c.argumentType} ${c.argumentDisplay} → double ${c.argumentDouble}、戻り値 double ${c.resultDisplay}（${note}）。`;
+  }).join(' ');
 }
 function describeExpressionDetails(result){
-  return [describeExplicitCastConversions(result),describeMathCalls(result)].filter(Boolean).join(' ');
+  return [describeExplicitCastConversions(result),describeMathCalls(result), describeShortCircuit(result)].filter(Boolean).join(' ');
 }
 function expressionMetadata(result){
-  return {...(result.castConversions?.length?{castConversions:result.castConversions}:{}),...(result.mathCalls?.length?{mathCalls:result.mathCalls}:{})};
+  return {...(result.shortCircuit?.length?{shortCircuit:result.shortCircuit}:{}),...(result.castConversions?.length?{castConversions:result.castConversions}:{}),...(result.mathCalls?.length?{mathCalls:result.mathCalls}:{})};
 }
 const EXPLICIT_CAST_LIMITS = Object.freeze({characters:2048,tokens:256,depth:32});
 function isExplicitCastType(type){
@@ -1274,7 +1303,7 @@ function containsExplicitCastCandidate(code){
   return /\(\s*(?:int|double|float|char|void|long|short|signed|unsigned)\b/.test(source) || /\(\s*[A-Za-z_]\w*\s*\)\s*[A-Za-z_\d.(]/.test(source);
 }
 function inspectExplicitCastStatement(code){
-  if(!containsExplicitCastCandidate(code) && !containsMathFunctionCandidate(code)) return true;
+  if(!containsExplicitCastCandidate(code) && !containsMathFunctionCandidate(code) && (/^scanf\b/.test(code.trim()) || !needsLogicalParser(codeOutsideStringAndLineComment(code)))) return true;
   const assign=code.match(/^[A-Za-z_]\w*(?:\s*\[[^\[\]]+\])?\s*=\s*(.+);$/);
   if(assign) {
     const target = assign[0].slice(0,assign[0].indexOf('=')).trim();
@@ -1290,12 +1319,33 @@ function inspectExplicitCastStatement(code){
   if(print) return (print[2]===undefined?[]:splitArgs(print[2])).every(arg=>inspectConditionalExpressionSyntax(arg,true));
   return false;
 }
-function evaluateArithmeticExpression(expr, variables, resolveArrayAccess = null, variableTypes = null){
+// Low to high. Both passes consume the same token stream and precedence levels.
+const CONDITION_LEVELS = [['||'], ['&&'], ['==','!='], ['<','<=','>','>=']];
+function needsLogicalParser(expression){
+  const src = expression.replace(/'(?:\\.|[^'\\])*'/g,' ');
+  return /[&|]|!(?!=)/.test(src) || (/[<>]/.test(src) && /==|!=/.test(src));
+}
+function describeShortCircuit(result){
+  return (result.shortCircuit || []).map(op => op === '&&'
+    ? '短絡評価：&& の左辺が偽なので右辺は評価せず、結果は0です。'
+    : '短絡評価：|| の左辺が真なので右辺は評価せず、結果は1です。').join(' ');
+}
+function compareNumbers(operator, left, right){
+  switch(operator){
+    case '<': return left < right;
+    case '<=': return left <= right;
+    case '>': return left > right;
+    case '>=': return left >= right;
+    case '==': return left === right;
+    case '!=': return left !== right;
+  }
+}
+function evaluateArithmeticExpression(expr, variables, resolveArrayAccess = null, variableTypes = null, plan = null){
   if(/\+\+|--/.test(expr)){
     return { ok:false, error:'式の中で使う ++ と -- は現在未対応です。値を1増減するときは、単独の更新文として使用してください。' };
   }
 
-  const tokenResult = tokenizeExpression(expr);
+  const tokenResult = plan || tokenizeExpression(expr);
   if(!tokenResult.ok) return { ok:false, error:tokenResult.error };
 
   const tokens = tokenResult.tokens;
@@ -1326,7 +1376,35 @@ function evaluateArithmeticExpression(expr, variables, resolveArrayAccess = null
   function peek(){ return tokens[pos]; }
   function consume(){ return tokens[pos++]; }
 
-  function parseExpression(){
+  const shortCircuit = [];
+  function parseExpression(level = 0){
+    if(!plan || level === CONDITION_LEVELS.length) return parseSum();
+    let left = parseExpression(level + 1);
+    while(left.ok && CONDITION_LEVELS[level].includes(peek())){
+      const operatorIndex = pos;
+      const op = consume();
+      if((op === '&&' && left.value === 0) || (op === '||' && left.value !== 0)){
+        // Syntax was checked before evaluation. No lookup, conversion or observer on this operand.
+        pos = plan.ends.get(operatorIndex);
+        shortCircuit.push(op);
+        left = {ok:true, type:'int', value:Number(op === '||'), readable:left.readable + ' ' + op + ' (未評価)'};
+        continue;
+      }
+      const right = parseExpression(level + 1);
+      if(!right.ok) return right;
+      let truth;
+      if(op === '&&' || op === '||'){
+        truth = right.value !== 0;
+      }else{
+        const common = convertArithmeticOperands(left, right);
+        if(!common.ok) return common;
+        truth = compareNumbers(op, common.leftValue, common.rightValue);
+      }
+      left = {ok:true, type:'int', value:Number(truth), readable:left.readable + ' ' + op + ' ' + right.readable};
+    }
+    return left;
+  }
+  function parseSum(){
     let left = parseTerm();
     if(!left.ok) return left;
     while(peek() === '+' || peek() === '-'){
@@ -1412,6 +1490,10 @@ function evaluateArithmeticExpression(expr, variables, resolveArrayAccess = null
       return {ok:true,value:converted.value,type:targetType,readable:`(${targetType})${operand.readable}`};
     }
 
+    if(token === '!'){
+      const factor = parseFactor();
+      return factor.ok ? {ok:true, type:'int', value:Number(factor.value === 0), readable:'!' + factor.readable} : factor;
+    }
     if(token === '+'){
       const factor = parseFactor();
       return factor.ok && factor.type === 'char'
@@ -1454,8 +1536,8 @@ function evaluateArithmeticExpression(expr, variables, resolveArrayAccess = null
       return {
         ok:true,
         value:resolved.value,
-        type:'int',
-        readable:`${arrayAccess.name}[${arrayAccess.sourceIndex}](${resolved.value})`
+        type:resolved.type,
+        readable:`${arrayAccess.name}[${arrayAccess.sourceIndex}](${displayScalarValue(resolved.value, resolved.type)})`
       };
     }
 
@@ -1497,6 +1579,7 @@ function evaluateArithmeticExpression(expr, variables, resolveArrayAccess = null
     type:result.type,
     readable:result.readable,
     usedVars,
+    ...(shortCircuit.length ? {shortCircuit} : {}),
     ...(castConversions.length ? {castConversions} : {}),
     ...(mathCalls.length ? {mathCalls} : {}),
     arrayAccesses:[...arrayAccesses],
@@ -1579,9 +1662,24 @@ function stripWrappingParentheses(expr){
 // 条件チェーンの事前検査専用。変数の値や型を参照せず、演算も行いません。
 // 未到達の式の0除算・未初期化等は実行時まで評価しません。
 function inspectConditionalExpressionSyntax(expression, allowArrays = false, requireInteger = false){
+  if(needsLogicalParser(expression)){
+    return !requireInteger && !!logicalExpressionPlan(expression, allowArrays);
+  }
+  return inspectExpressionParts(expression, allowArrays, requireInteger);
+}
+
+// Record token boundaries only, including those of unreachable operands.
+function logicalExpressionPlan(expression, allowArrays){
+  if(expression.length > EXPLICIT_CAST_LIMITS.characters) return null;
+  const plan = tokenizeExpression(expression, true);
+  if(!plan.ok || plan.tokens.length > EXPLICIT_CAST_LIMITS.tokens) return null;
+  plan.ends = new Map();
+  return inspectExpressionParts(expression, allowArrays, false, plan) ? plan : null;
+}
+function inspectExpressionParts(expression, allowArrays, requireInteger, plan = null){
   if(explicitCastBudgetError(expression)) return false;
-  const source = stripWrappingParentheses(expression);
-  const found = findComparison(source);
+  const source = plan ? expression : stripWrappingParentheses(expression);
+  const found = plan || findComparison(source);
   if(!found.ok) return false;
   const parts = found.comparison
     ? [source.slice(0, found.comparison.index),
@@ -1589,7 +1687,7 @@ function inspectConditionalExpressionSyntax(expression, allowArrays = false, req
     : [source];
   return parts.every(part => {
     if(/\+\+|--/.test(codeOutsideStringAndLineComment(part))) return false;
-    const tokenized = tokenizeExpression(part);
+    const tokenized = plan || tokenizeExpression(part);
     if(!tokenized.ok) return false;
     const tokens = tokenized.tokens;
     const hasCast = hasExplicitCastTokens(tokens);
@@ -1599,18 +1697,19 @@ function inspectConditionalExpressionSyntax(expression, allowArrays = false, req
     let position = 0;
     let factorDepth = 0;
     function factor(){
-      if((hasCast || hasMath) && factorDepth >= EXPLICIT_CAST_LIMITS.depth) return false;
+      if((plan || hasCast || hasMath) && factorDepth >= EXPLICIT_CAST_LIMITS.depth) return false;
       factorDepth++;
       try{return factorValue();}finally{factorDepth--;}
     }
     function factorValue(){
       const token = tokens[position++];
+      if(token === '!') return factor() ? 'int' : null;
       if(token === '+' || token === '-') return factor();
       if(SafeMathBuiltins.isName(token) && tokens[position]==='('){
         if(mathDepth>=SafeMathBuiltins.limits.nesting || ++mathCallCount>SafeMathBuiltins.limits.callsPerExpression) return null;
         position++;
         mathDepth++;
-        const argument=sum();
+        const argument=condition();
         mathDepth--;
         return argument && tokens[position++]===')' ? 'double' : null;
       }
@@ -1620,7 +1719,7 @@ function inspectConditionalExpressionSyntax(expression, allowArrays = false, req
           position+=2;
           return factor() ? type : null;
         }
-        const inside=sum();
+        const inside=condition();
         return inside && tokens[position++]===')' ? inside : null;
       }
       if(token?.startsWith("'")) return parseCharacterLiteral(token).ok ? 'int' : null;
@@ -1654,7 +1753,18 @@ function inspectConditionalExpressionSyntax(expression, allowArrays = false, req
       }
       return type;
     }
-    const type=sum();
+    function condition(level = 0){
+      if(!plan || level === CONDITION_LEVELS.length) return sum();
+      let type = condition(level + 1);
+      while(type && CONDITION_LEVELS[level].includes(tokens[position])){
+        const operatorIndex = position++;
+        if(!condition(level + 1)) return null;
+        plan.ends.set(operatorIndex, position);
+        type = 'int';
+      }
+      return type;
+    }
+    const type=condition();
     return !!type && position===tokens.length && (!requireInteger || type==='int' || type==='unknown');
   });
 }
@@ -1662,6 +1772,11 @@ function inspectConditionalExpressionSyntax(expression, allowArrays = false, req
 function evaluateExpression(expr, variables, resolveArrayAccess = null, variableTypes = null){
   const castBudgetError=explicitCastBudgetError(expr);
   if(castBudgetError) return {ok:false,error:castBudgetError};
+  if(needsLogicalParser(expr)){
+    const plan = logicalExpressionPlan(expr, !!resolveArrayAccess);
+    if(!plan) return {ok:false,error:'論理式の構文を確認してください。演算子の位置と括弧の対応を確認してください。上限は2048文字・256トークン・括弧と単項演算の深さ32です。'};
+    return evaluateArithmeticExpression(expr, variables, resolveArrayAccess, variableTypes, plan);
+  }
   // 比較式全体を包む冗長な括弧だけを外し、内側の比較を見つけます。
   const normalizedExpr = stripWrappingParentheses(expr);
   const found = findComparison(normalizedExpr);
@@ -1697,15 +1812,7 @@ function evaluateExpression(expr, variables, resolveArrayAccess = null, variable
   const conversionNote = leftDisplay !== displayScalarValue(left.value, left.type) ||
     rightDisplay !== displayScalarValue(right.value, right.type)
     ? `比較前に両辺を${operands.type}型へ変換して、${displayScalarValue(leftValue, operands.type)} と ${displayScalarValue(rightValue, operands.type)} を比較します。` : '';
-  const conditions = {
-    '<': leftValue < rightValue,
-    '<=': leftValue <= rightValue,
-    '>': leftValue > rightValue,
-    '>=': leftValue >= rightValue,
-    '==': leftValue === rightValue,
-    '!=': leftValue !== rightValue
-  };
-  const conditionMet = conditions[operator];
+  const conditionMet = compareNumbers(operator, leftValue, rightValue);
 
   return {
     ok:true,
@@ -1815,7 +1922,7 @@ function makeInitialValueExplanation(name, expr, result, type = 'int', assignedV
 }
 
 // 対応する指定子だけを左から読み、引数との対応を確定してから出力します。
-const MAX_PRINTF_INTEGER_WIDTH = 64;
+const MAX_PRINTF_FIELD_WIDTH = 64;
 function parsePrintfFormat(format){
   const parts = [];
   const specifiers = [];
@@ -1835,11 +1942,11 @@ function parsePrintfFormat(format){
       literal = '';
     }
     const match = format.slice(index).match(/^%([1-9]\d*)?(?:\.(\d+))?(l)?([dcf])/);
-    if(!match || (match[4] !== 'f' && (match[2] !== undefined || match[3])) || (match[1] !== undefined && match[4] !== 'd')){
-      return { ok:false, error:'このprintf書式は現在未対応です。%d（最小幅1～64）、%c、%f、%lfと、小数点以下0～20桁の%.Nf／%.Nlfを使用してください。' };
+    if(!match || (match[4] !== 'f' && (match[2] !== undefined || match[3])) || (match[1] !== undefined && match[4] === 'c')){
+      return { ok:false, error:'このprintf書式は現在未対応です。%d、%c、%f、%lfを使用してください。数値の最小幅は1～64、実数の小数点以下は0～20桁で指定できます（例：%6.2f）。' };
     }
     const width = match[1] === undefined ? undefined : Number(match[1]);
-    if(width !== undefined && (!Number.isSafeInteger(width) || width > MAX_PRINTF_INTEGER_WIDTH)) return {ok:false,error:'整数の最小フィールド幅は、Visualizerの安全上限である1～64にしてください。'};
+    if(width !== undefined && (!Number.isSafeInteger(width) || width > MAX_PRINTF_FIELD_WIDTH)) return {ok:false,error:'数値の最小フィールド幅は、Visualizerの安全上限である1～64にしてください。'};
     const precision = match[2] === undefined ? 6 : Number(match[2]);
     if(match[2] !== undefined && (!Number.isSafeInteger(precision) || precision > 20)){
       return { ok:false, error:'小数点以下の表示桁数は、Visualizerの安全上限である0～20桁にしてください。これはC言語自体の制限ではありません。' };
@@ -1860,7 +1967,7 @@ function formatPrintfString(parsed, values, checkLength = null){
     if(part.literal !== undefined) return part.literal.replace(/\\([nt"\\])/g,
       (_, escaped) => ({n:'\n', t:'\t', '"':'"', '\\':'\\'})[escaped]);
     const value = values[index++];
-    if(part.specifier.type === 'd') return part.specifier.width === undefined ? String(value) : String(value).padStart(part.specifier.width,' ');
+    if(part.specifier.type === 'd') return String(value);
     if(part.specifier.type === 'c') return String.fromCharCode(value);
     const precision = part.specifier.precision;
     // binary64のこの範囲は整数。指数文字列の桁移動ではなく保存値を正確に展開します。
@@ -1872,7 +1979,9 @@ function formatPrintfString(parsed, values, checkLength = null){
   }
   const parts = [];
   for(const part of parsed.parts){
-    const piece = formatPart(part);
+    const formatted = formatPart(part);
+    const width = part.specifier?.width;
+    const piece = width === undefined ? formatted : formatted.padStart(width, ' ');
     length += piece.length;
     if(checkLength) checkLength(length);
     parts.push(piece);
@@ -1989,11 +2098,64 @@ class NormalRecordingFault extends Error {
     Object.assign(this, {resource, limit, attempted, lineNo});
   }
 }
-function parseScanfStatement(text){
-  const match = /^scanf\s*\(\s*"(%d|%c|%f|%lf)"\s*,\s*&\s*([A-Za-z_]\w*)\s*\)\s*;$/.exec(text);
+const MAX_SCANF_TARGETS = 16;
+const MAX_SCANF_FORMAT_LENGTH = 128;
+const SCANF_FORMAT_HINT = '数値は%d・%f・%lfを連続または半角空白区切りで最大' + MAX_SCANF_TARGETS +
+  '個（書式は' + MAX_SCANF_FORMAT_LENGTH + '文字まで）指定し、同じ数の入力先に & を付けてください。通常解析では%dに1次元int配列の要素も指定できます。%cは単独で指定してください。';
+
+function parseScanfStatement(text, allowArrayTargets = false){
+  const match = /^scanf\s*\(\s*"([^"]+)"\s*,([^"]*)\)\s*;$/.exec(text);
   if(!match) return null;
-  const [,specifier,name] = match;
-  return {specifier,name,targetType:{'%d':'int','%c':'char','%f':'float','%lf':'double'}[specifier]};
+  const [,format,addresses] = match;
+  if(format.length > MAX_SCANF_FORMAT_LENGTH) return null;
+  // INPUT commits complete rows. Trailing ASCII spaces require no stream lookahead.
+  if(format !== '%c' && !/^%(?:d|f|lf)(?: *%(?:d|f|lf))* *$/.test(format)) return null;
+  const specifiers = format.match(/%(?:d|c|f|lf)/g);
+  const args = addresses.split(',', MAX_SCANF_TARGETS + 1);
+  if(specifiers.length > MAX_SCANF_TARGETS || args.length !== specifiers.length) return null;
+  const types = {'%d':'int','%c':'char','%f':'float','%lf':'double'};
+  const targets = [];
+  for(const [index,specifier] of specifiers.entries()){
+    const address = args[index].trim();
+    if(!address.startsWith('&')) return null;
+    const name = address.slice(1).trim();
+    if(/^[A-Za-z_]\w*$/.test(name)){
+      targets.push({specifier,name,targetType:types[specifier]});
+    }else{
+      const access = allowArrayTargets && parseSupportedArrayAccess(name);
+      if(!access) return null;
+      targets.push({specifier,access,targetType:types[specifier]});
+    }
+  }
+  return targets;
+}
+
+// Validate the entire destination list before consuming the first input row.
+function validateScanfTargets(state, targets, resolveLocation = null){
+  for(const target of targets){
+    const {name,specifier,targetType,access} = target;
+    if(access){
+      if(!resolveLocation || specifier !== '%d'){
+        return {code:'SCANF_TYPE',title:'scanfの型が一致しません',message:'配列への入力はint配列の要素と%dの組合せだけに対応しています。'};
+      }
+      // Resolve addresses against the pre-call state, even for &i, &a[i].
+      const location = resolveLocation(access);
+      if(!location.ok) return {code:'SCANF_TARGET',title:'scanfの配列の添字を解決できません',message:location.error};
+      if(location.array.type !== 'int') return {code:'SCANF_TYPE',title:'scanfの入力先を確認',message:'scanfで入力できる配列はint型だけです。'};
+      target.location = location;
+      target.name = access.name + '[' + location.access.resolvedIndex + ']';
+      continue;
+    }
+    if(!hasOwnSymbol(state.variables,name)){
+      return {code:'SCANF_TARGET',title:'scanfの変数が宣言されていません',
+        message:'変数 ' + name + ' が先に宣言されているか確認してください。'};
+    }
+    if(executionScalarType(state,name) !== targetType){
+      return {code:'SCANF_TYPE',title:'scanfの型が一致しません',
+        message:specifier + ' で入力できるのは' + targetType + '型の変数だけです。'};
+    }
+  }
+  return null;
 }
 
 function isScanfStatementCandidate(structuralCode){
@@ -2064,7 +2226,7 @@ function visualizeCodeUnchecked(trace = null){
   const hints = [];
   const executedLines = new Set();
   const warningLines = new Set();
-  let castFailureIndex = null;
+  let expressionFailureIndex = null;
   const mainState = createMainExecutionState();
   // 既存の式評価・snapshotは、mainStateが所有する同じ表を参照します。
   const { variables, variableTypes, variableOrder, arrays, arrayOrder } = mainState;
@@ -2275,9 +2437,24 @@ function visualizeCodeUnchecked(trace = null){
     return { ok:true, array, access:resolvedAccess };
   }
 
+  function storeArrayElement(location, value, reads = [], previousValue = location.array.values[location.access.resolvedIndex]){
+    const {array,access} = location;
+    const index = access.resolvedIndex;
+    tentativeUndo.push(()=>{array.values[index]=previousValue;});
+    array.values[index] = value;
+    trace?.touch(access.name, 'array-write', index);
+    const write = {...access, mode:'write', previousValue, value};
+    if(trace?.active) trace.recordAccess(reads, write);
+    return write;
+  }
+
   function resolveArrayRead(access){
-    const location = resolveArrayLocation(access);
+    return readResolvedArrayLocation(resolveArrayLocation(access));
+  }
+
+  function readResolvedArrayLocation(location){
     if(!location.ok) return location;
+    const access = location.access;
 
     const resolvedAccess = {
       ...location.access,
@@ -2294,7 +2471,7 @@ function visualizeCodeUnchecked(trace = null){
         error:`${resolution}${access.name}[${resolvedAccess.resolvedIndex}]には、まだ値が代入されていないため参照できません。`
       };
     }
-    return { ok:true, value:resolvedAccess.value, access:resolvedAccess };
+    return { ok:true, value:resolvedAccess.value, type:location.array.type, access:resolvedAccess };
   }
 
   function describeVariableIndexResolution(access){
@@ -2487,9 +2664,9 @@ function visualizeCodeUnchecked(trace = null){
     const before=warningLines.size;
     const result=processSimpleLineUnchecked(rawLine,index,insideIf,insideFor,insideWhile,allowConditionalArrayRead,loopControl);
     const code=codeOutsideStringAndLineComment(executableLines[index] || '');
-    if(warningLines.size>before && (containsExplicitCastCandidate(code) || containsMathFunctionCandidate(code))){
-      castFailureIndex=index;
-      return insideIf||insideFor||insideWhile ? 'execution-error' : 'cast-error';
+    if(warningLines.size>before && ((!isScanfStatementCandidate(code) && needsLogicalParser(code)) || containsExplicitCastCandidate(code) || containsMathFunctionCandidate(code))){
+      expressionFailureIndex=index;
+      return insideIf||insideFor||insideWhile ? 'execution-error' : 'expression-error';
     }
     return result;
   }
@@ -2555,20 +2732,21 @@ function visualizeCodeUnchecked(trace = null){
       return { title:'式を計算できません', access:null };
     }
 
-    // L-ARRAY3: 基本int混合宣言は全宣言子を検査してから左順に確定します。
+    // int・floatの混合宣言は全宣言子を検査してから左順に確定します。
     const mixedHeader = structuralCode.trim().match(/^(int|float|double|char)\s+([\s\S]*);$/);
     const mixedParts = mixedHeader ? splitScalarDeclarators(mixedHeader[2]) : null;
     const isMixed = mixedHeader && containsArrayElementSyntax(mixedHeader[2]) &&
       (!mixedParts || mixedParts.length > 1);
     if(isMixed){
-      if(insideLoop || insideIf || mixedHeader[1] !== 'int' || !mixedParts || mixedParts.some(p => !p)){
-        return stopArrayLine(!mixedParts && looksLikeArrayDeclaration(structuralCode) ? '配列宣言の書き方を確認' : '混合宣言の書き方を確認', 'main直下で基本的なint変数と1次元int配列を宣言してください。');
+      const type = mixedHeader[1];
+      if(insideLoop || insideIf || !['int','float'].includes(type) || !mixedParts || mixedParts.some(p => !p)){
+        return stopArrayLine(!mixedParts && looksLikeArrayDeclaration(structuralCode) ? '配列宣言の書き方を確認' : '混合宣言の書き方を確認', type === 'int' ? 'main直下で基本的なint変数と1次元int配列を宣言してください。' : 'main直下でintまたはfloatを使い、同じ型の変数と1次元配列を宣言してください。');
       }
       const stagedValues = Object.assign(Object.create(null), variables);
       const stagedTypes = Object.assign(Object.create(null), variableTypes);
       const names = new Set(), pending = [];
       for(const part of mixedParts){
-        const array = parseArrayDeclaration('int ' + part + ';');
+        const array = parseArrayDeclaration(type + ' ' + part + ';');
         const scalar = !array.matched && part.match(/^([A-Za-z_]\w*)\s*(?:=\s*(.+))?$/);
         if((array.matched && !array.ok) || (!array.matched && !scalar)){
           return stopArrayLine('混合宣言の書き方を確認', array.message || '宣言子の書き方が未対応です。');
@@ -2586,23 +2764,23 @@ function visualizeCodeUnchecked(trace = null){
             return stopArrayLine('混合宣言の初期値を確認', '混合宣言の初期値では配列を参照できません。');
           }
           result = evaluateExpression(expr, stagedValues, null, stagedTypes);
-          const converted = result.ok ? convertScalarValue(result.value, 'int') : result;
+          const converted = result.ok ? convertScalarValue(result.value, type) : result;
           if(!converted.ok) return stopArrayLine('混合宣言の初期値を確認', escapeHtml(converted.error));
           value = converted.value;
         }
-        stagedValues[name] = value; stagedTypes[name] = 'int';
+        stagedValues[name] = value; stagedTypes[name] = type;
         pending.push({name, expr, value, result});
       }
       for(const item of pending){
         if(item.array){
           const a = item.array;
-          rememberArray(a.name, {type:'int', length:a.length, values:[...a.values]});
+          rememberArray(a.name, {type:a.type, length:a.length, values:[...a.values]});
           const text = '配列 ' + a.name + ' の箱を' + a.length + '個用意しました。' + (a.hasInitializer ? '初期値を順番に入れ、省略要素は0で初期化しました。' : '各要素は未初期化です。');
           addAnalysis(analysis, lineNo, text);
           addStep(lineNo, text, true, [makeArrayView({name:a.name}, true)]);
         }else{
-          declareScalar(item.name, item.value, 'int');
-          const explanation = item.expr === undefined ? {analysis:item.name + ' は未初期化のint変数です。', step:item.name + ' の箱を作りました。中身はまだ入っていません。'} : makeInitialValueExplanation(item.name, item.expr, item.result, 'int', item.value);
+          declareScalar(item.name, item.value, type);
+          const explanation = item.expr === undefined ? {analysis:item.name + ' は未初期化の' + type + '変数です。', step:item.name + ' の箱を作りました。中身はまだ入っていません。'} : makeInitialValueExplanation(item.name, item.expr, item.result, type, item.value);
           addAnalysis(analysis, lineNo, explanation.analysis); addStepWithExtra({initialization:explanation.initialization}, lineNo, explanation.step);
           
         }
@@ -2628,12 +2806,12 @@ function visualizeCodeUnchecked(trace = null){
         const existingLabel = existingKind === 'array' ? '配列' : '変数';
         return stopArrayLine(
           '同じ名前がすでに使われています',
-          `<code>${arrayDeclaration.name}</code> は、すでに${existingLabel}の名前として宣言されています。int変数と配列には同じ名前を使用できません。`
+          `<code>${arrayDeclaration.name}</code> は、すでに${existingLabel}の名前として宣言されています。変数と配列には同じ名前を使用できません。`
         );
       }
 
       rememberArray(arrayDeclaration.name, {
-        type:'int',
+        type:arrayDeclaration.type,
         length:arrayDeclaration.length,
         values:[...arrayDeclaration.values]
       });
@@ -2642,11 +2820,11 @@ function visualizeCodeUnchecked(trace = null){
         addAnalysis(
           analysis,
           lineNo,
-          `整数を${arrayDeclaration.length}個入れられる配列 <code>${arrayDeclaration.name}</code> を用意しました。各要素には、まだ値が代入されていません。`
+          `${arrayDeclaration.type === 'float' ? '実数' : '整数'}を${arrayDeclaration.length}個入れられる配列 <code>${arrayDeclaration.name}</code> を用意しました。各要素には、まだ値が代入されていません。`
         );
         addStep(
           lineNo,
-          `整数を${arrayDeclaration.length}個入れられる配列 ${arrayDeclaration.name} を用意しました。各要素には、まだ値が代入されていません。`,
+          `${arrayDeclaration.type === 'float' ? '実数' : '整数'}を${arrayDeclaration.length}個入れられる配列 ${arrayDeclaration.name} を用意しました。各要素には、まだ値が代入されていません。`,
           true, [makeArrayView({name:arrayDeclaration.name}, true)]
         );
         return;
@@ -2669,8 +2847,25 @@ function visualizeCodeUnchecked(trace = null){
       return;
     }
 
+    const postfix = parseArrayPostfix(trimmed);
+    if(postfix){
+      const location = resolveArrayLocation(postfix.access);
+      if(location.ok && location.array.type !== 'int') return stopArrayLine('配列の更新対象を確認', '後置++・--はint配列の要素だけに対応しています。');
+      const read = readResolvedArrayLocation(location);
+      if(!read.ok) return stopArrayLine('更新する配列要素を参照できません', escapeHtml(read.error));
+      const converted = calculateScalarUpdate(postfix, read.value, 'int', variables, variableTypes);
+      if(!converted.ok) return stopArrayLine('更新する値を確認', escapeHtml(converted.error));
+      const write = storeArrayElement(location, converted.value, [read.access], read.value);
+      const message = escapeHtml(describeVariableIndexResolution(write)) +
+        write.name + '[' + write.resolvedIndex + '] を後置 ' + postfix.operator +
+        ' で更新しました。' + read.value + ' → ' + write.value;
+      addAnalysis(analysis, lineNo, message);
+      addStep(lineNo, message, true, [makeArrayView(write)], null, null, null, expressionMetadata(write));
+      return;
+    }
+
     let hasSupportedArrayRead = false;
-    if(containsArrayElementSyntax(structuralCode)){
+    if(containsArrayElementSyntax(structuralCode) && !/^scanf\b/.test(structuralCode)){
       if(insideIf && !(allowConditionalArrayRead && isArrayReadAssignment(trimmed))){
         return stopArrayLine(
           'この場所の配列操作は未対応',
@@ -2685,7 +2880,7 @@ function visualizeCodeUnchecked(trace = null){
         const access = parseSupportedArrayAccess(arrayWriteMatch[1]);
         const expr = arrayWriteMatch[2].trim();
         if(!access || !inspectConditionalExpressionSyntax(expr, true)){
-          return stopArrayLine('配列添字の構文を確認', '添字は安全なint算術式（+ - * / %、括弧、単項+ -）だけに対応しています。呼出・配列・代入や不正な式、配列要素の更新演算は実行しません。');
+          return stopArrayLine('配列添字の構文を確認', '添字は安全なint算術式（+ - * / %、括弧、単項+ -）だけに対応しています。呼出・配列・代入や不正な式、配列要素の更新演算を含む式は実行しません。後置++・--は単独の文で使用してください。');
         }
 
         const location = resolveArrayLocation(access);
@@ -2708,29 +2903,23 @@ function visualizeCodeUnchecked(trace = null){
           );
         }
 
-        if(result.type !== 'int'){
+        if(location.array.type === 'int' && result.type !== 'int'){
           return stopArrayLine('この配列への代入は未対応', 'int配列には、現在の対応範囲にある整数式だけを代入してください。');
         }
-        const previousValue = location.array.values[location.access.resolvedIndex];
-        tentativeUndo.push(()=>{location.array.values[location.access.resolvedIndex]=previousValue;});
-        location.array.values[location.access.resolvedIndex] = result.value;
-        trace?.touch(access.name, 'array-write', location.access.resolvedIndex);
-        const writeAccess = {
-          ...location.access,
-          mode:'write',
-          previousValue,
-          value:result.value
-        };
-        if(trace?.active) trace.recordAccess(result.arrayAccesses || [], writeAccess);
+        const converted = convertScalarValue(result.value, location.array.type);
+        if(!converted.ok) return stopArrayLine('配列の代入値を確認', escapeHtml(converted.error));
+        const writeAccess = storeArrayElement(location, converted.value, result.arrayAccesses);
+        const storedText = displayScalarValue(converted.value, location.array.type);
+        const {previousValue} = writeAccess;
         const resolutionExplanation = describeVariableIndexResolution(writeAccess);
         addAnalysis(
           analysis,
           lineNo,
-          `${escapeHtml(resolutionExplanation)}<code>${access.name}[${writeAccess.resolvedIndex}]</code> は配列 <code>${access.name}</code> の${writeAccess.resolvedIndex}番の要素です。その要素へ <code>${result.value}</code> を代入しました。`
+          `${escapeHtml(resolutionExplanation)}<code>${access.name}[${writeAccess.resolvedIndex}]</code> は配列 <code>${access.name}</code> の${writeAccess.resolvedIndex}番の要素です。その要素へ <code>${storedText}</code> を代入しました。`
         );
         addStepWithExtra(expressionMetadata({...result,castConversions:[...(location.access.castConversions || []),...(result.castConversions || [])]}),
           lineNo,
-          `${escapeHtml(resolutionExplanation)}代入元：${escapeHtml(expr)}（${escapeHtml(result.readable)} = ${result.value}）。代入先：${access.name}[${writeAccess.resolvedIndex}]。${previousValue === UNINITIALIZED ? "未初期化" : previousValue} → ${result.value}。${escapeHtml(describeExplicitCastConversions(location.access))} ${escapeHtml(describeExpressionDetails(result))}`,
+          `${escapeHtml(resolutionExplanation)}代入元：${escapeHtml(expr)}（${escapeHtml(result.readable)} = ${result.value}）。代入先：${access.name}[${writeAccess.resolvedIndex}]。${previousValue === UNINITIALIZED ? "未初期化" : displayScalarValue(previousValue, location.array.type)} → ${storedText}。${escapeHtml(describeExplicitCastConversions(location.access))} ${escapeHtml(describeExpressionDetails(result))}`,
           true,
           makeArrayViews([...(result.arrayAccesses || []).map(a => ({...a, role:'代入元'})), {...writeAccess, ...(result.arrayAccesses?.length ? {role:'代入先'} : {})}])
         );
@@ -2744,12 +2933,12 @@ function visualizeCodeUnchecked(trace = null){
       const isSimpleReadStatement =
         /^[A-Za-z_]\w*\s*=/.test(trimmed) ||
         /^printf\s*\(/.test(trimmed) ||
-        (!insideIf && !insideLoop && /^int\s+[A-Za-z_]\w*\s*=/.test(trimmed));
+        (!insideIf && !insideLoop && /^(?:int|float|double)\s+[A-Za-z_]\w*\s*=/.test(trimmed));
 
-      if(!isSimpleReadStatement || (!isSupportedArrayStatement(trimmed) && !( !insideIf && !insideLoop && /^int\s+[A-Za-z_]\w*\s*=/.test(trimmed) && supportedAccessMatches.length >= 1))){
+      if(!isSimpleReadStatement || (!isSupportedArrayStatement(trimmed) && !( !insideIf && !insideLoop && /^(?:int|float|double)\s+[A-Za-z_]\w*\s*=/.test(trimmed) && supportedAccessMatches.length >= 1))){
         return stopArrayLine(
           'この配列要素の使い方は未対応',
-          '添字には安全なint算術式（+ - * / %、括弧、単項+ -）を使用できます。呼出・配列・代入や不正な式、配列要素の更新演算は実行しません。'
+          '添字には安全なint算術式（+ - * / %、括弧、単項+ -）を使用できます。呼出・配列・代入や不正な式、配列要素の更新演算を含む式は実行しません。後置++・--は単独の文で使用してください。'
         );
       }
       hasSupportedArrayRead = true;
@@ -2771,50 +2960,45 @@ function visualizeCodeUnchecked(trace = null){
         );
       }
 
-      const scanfStatement = parseScanfStatement(trimmed);
-      if(!scanfStatement){
-        return stopScanf(
-          'このscanf形式は未対応',
-          '現在は <code>scanf("%d", &amp;int変数);</code>、<code>scanf("%c", &amp;char変数);</code>、<code>scanf("%f", &amp;float変数);</code>、<code>scanf("%lf", &amp;double変数);</code> に対応しています。'
-        );
-      }
+      const targets = parseScanfStatement(trimmed, true);
+      if(!targets) return stopScanf('このscanf形式は未対応',escapeHtml(SCANF_FORMAT_HINT));
+      const invalid = validateScanfTargets(mainState,targets,resolveArrayLocation);
+      if(invalid) return stopScanf(invalid.title,escapeHtml(invalid.message));
 
-      const {specifier,name,targetType} = scanfStatement;
-      if(!hasOwnSymbol(variables, name)){
-        return stopScanf(
-          'scanfの変数が宣言されていません',
-          `変数 <code>${name}</code> が先に <code>int ${name};</code> のように宣言されているか確認してください。`
-        );
+      for(const target of targets){
+        const {specifier,name,targetType} = target;
+        const consumed = consumeScanfInput(scanfValues,scanfValueIndex,target,lineNo,successfulScanfCount+1);
+        if(consumed.request){
+          inputRequest = consumed.request;
+          addAnalysis(analysis, lineNo, `変数 <code>${name}</code> に渡す入力値を待っています。`);
+          addStep(lineNo, 'scanfの入力値を待っています。');
+          return 'scanf-error';
+        }
+        if(consumed.error) return stopScanf(consumed.title,escapeHtml(consumed.error));
+        scanfValueIndex = consumed.nextIndex;
+        const write = target.location ? storeArrayElement(target.location, consumed.value) : null;
+        if(!write) setScalarValue(name, consumed.value);
+        successfulScanfCount++;
+        const scanfInputData = consumed.input;
+        const inputText = scanfInputData.inputDisplay;
+        if(write){
+          const resolution = describeVariableIndexResolution(write);
+          const text = (resolution ? '入力先の決定時、' + escapeHtml(resolution) : '') + '入力値 ' +
+            escapeHtml(inputText) + ' を ' + name + ' に代入しました。';
+          addAnalysis(analysis, lineNo, text);
+          addStep(lineNo, text, true, [makeArrayView(write)], null, scanfInputData, null, expressionMetadata(write));
+          continue;
+        }
+        if(specifier === '%c'){
+          const displayed = escapeHtml(scanfInputData.storedDisplay);
+          addAnalysis(analysis, lineNo, `入力文字 <code>${displayed}</code> をchar型の値として受け取り、変数 <code>${name}</code> に代入します。`);
+          addStep(lineNo, `入力文字 ${displayed} を変数 ${name} に代入しました。`, true, [], null, scanfInputData);
+          continue;
+        }
+        const kind = targetType === 'int' ? '整数' : `${targetType}型の値`;
+        addAnalysis(analysis, lineNo, `入力値 <code>${escapeHtml(inputText)}</code> を${kind}として受け取り、変数 <code>${name}</code> に代入します。`);
+        addStep(lineNo, `入力値 ${escapeHtml(inputText)} を${kind}として受け取り、変数 ${name} に代入しました。`, true, [], null, scanfInputData);
       }
-      if(getScalarType(name) !== targetType){
-        const message = specifier === '%d'
-          ? '%d で入力できるのはint型の変数だけです。'
-          : `${specifier} で入力できるのは${targetType}型の変数だけです。`;
-        return stopScanf('scanfの型が一致しません', message);
-      }
-
-      const consumed = consumeScanfInput(scanfValues,scanfValueIndex,scanfStatement,lineNo,successfulScanfCount+1);
-      if(consumed.request){
-        inputRequest = consumed.request;
-        addAnalysis(analysis, lineNo, `変数 <code>${name}</code> に渡す入力値を待っています。`);
-        addStep(lineNo, 'scanfの入力値を待っています。');
-        return 'scanf-error';
-      }
-      if(consumed.error) return stopScanf(consumed.title,escapeHtml(consumed.error));
-      scanfValueIndex = consumed.nextIndex;
-      setScalarValue(name, consumed.value);
-      successfulScanfCount++;
-      const scanfInputData = consumed.input;
-      const inputText = scanfInputData.inputDisplay;
-      if(specifier === '%c'){
-        const displayed = escapeHtml(scanfInputData.storedDisplay);
-        addAnalysis(analysis, lineNo, `入力文字 <code>${displayed}</code> をchar型の値として受け取り、変数 <code>${name}</code> に代入します。`);
-        addStep(lineNo, `入力文字 ${displayed} を変数 ${name} に代入しました。`, true, [], null, scanfInputData);
-        return;
-      }
-      const kind = targetType === 'int' ? '整数' : `${targetType}型の値`;
-      addAnalysis(analysis, lineNo, `入力値 <code>${escapeHtml(inputText)}</code> を${kind}として受け取り、変数 <code>${name}</code> に代入します。`);
-      addStep(lineNo, `入力値 ${escapeHtml(inputText)} を${kind}として受け取り、変数 ${name} に代入しました。`, true, [], null, scanfInputData);
       return;
     }
 
@@ -2957,7 +3141,7 @@ function visualizeCodeUnchecked(trace = null){
       if(getSymbolKind(name) === 'array'){
         return stopArrayLine(
           '同じ名前がすでに使われています',
-          `<code>${name}</code> は、すでに配列の名前として宣言されています。int変数と配列には同じ名前を使用できません。`
+          `<code>${name}</code> は、すでに配列の名前として宣言されています。変数と配列には同じ名前を使用できません。`
         );
       }
       if(getSymbolKind(name) === 'scalar'){
@@ -3093,7 +3277,7 @@ function visualizeCodeUnchecked(trace = null){
         });
         addStepWithExtra({...details,printfOutput:{text:formatted.text}},
           lineNo,
-          `${escapeHtml(resolutionExplanation)}画面に「${escapeHtml(visibleText)}」を表示しました。${charDescriptions.length ? ` 文字 ${charDescriptions.join('、')} を出力しました。` : ''}${results.some(r=>r.castConversions?.length || r.mathCalls?.length) ? ' '+escapeHtml(results.map(describeExpressionDetails).filter(Boolean).join(' ')) : ''}`,
+          `${escapeHtml(resolutionExplanation)}画面に「${escapeHtml(visibleText)}」を表示しました。${charDescriptions.length ? ` 文字 ${charDescriptions.join('、')} を出力しました。` : ''}${results.some(r=>r.castConversions?.length || r.mathCalls?.length || r.shortCircuit?.length) ? ' '+escapeHtml(results.map(describeExpressionDetails).filter(Boolean).join(' ')) : ''}`,
           true,
           makeArrayViews(results.flatMap(result => result.arrayAccesses || []))
         );
@@ -3124,7 +3308,7 @@ function visualizeCodeUnchecked(trace = null){
 
     addAnalysis(analysis, lineNo, '現在のVisualizerでは説明未対応のコードです。');
     if(trimmed !== ''){
-      addHint(hints, lineNo, '未対応コード', 'この行は現在の可視化対象外です。まずは int、代入、整数演算、比較、printf、main直下の単純なscanf、対応範囲内のif・if〜else、for・while、基本的な1次元int配列の範囲で試してみましょう。');
+      addHint(hints, lineNo, '未対応コード', 'この行は現在の可視化対象外です。まずは int、代入、整数演算、比較、printf、main直下の単純なscanf、対応範囲内のif・if〜else、for・while、基本的な1次元int・float配列の範囲で試してみましょう。');
       warningLines.add(lineNo);
     }
     return insideLoop ? 'execution-error' : undefined;
@@ -3245,7 +3429,7 @@ function visualizeCodeUnchecked(trace = null){
   function validateMainIfStatement(index, structuralCode){
     const trimmed = executableLines[index].trim();
     const unsupported = (title, message) => ({ ok:false, title, message });
-    if(!inspectExplicitCastStatement(trimmed)) return unsupported('明示変換の構文を確認','未選択側を含め、cast式が不正または対応範囲外です。');
+    if(!inspectExplicitCastStatement(trimmed)) return unsupported(needsLogicalParser(trimmed) ? '論理式の構文を確認' : '明示変換の構文を確認','未選択側を含め、明示変換・数学関数・論理式の構文を確認してください。');
     if(hasMultipleStatementsOnOneLine(trimmed)){
       return unsupported('if分岐内の改行を確認', 'if側・else側では1行に1つの文を書いてください。if文全体は実行しません。');
     }
@@ -3284,13 +3468,13 @@ function visualizeCodeUnchecked(trace = null){
   }
 
   function inspectLoopArrayStatement(code, structuralCode, kind){
-    if(!inspectExplicitCastStatement(code)) return {ok:false,matched:false,title:'明示変換の構文を確認',message:'未選択側を含め、cast式が不正または対応範囲外です。'};
+    if(!inspectExplicitCastStatement(code)) return {ok:false,matched:false,title:needsLogicalParser(code) ? '論理式の構文を確認' : '明示変換の構文を確認',message:'未選択側を含め、明示変換・数学関数・論理式の構文を確認してください。'};
     const printf=matchSimplePrintfStatement(code);
     if(printf && !parsePrintfFormat(printf[1]).ok) return {ok:false,matched:false,title:'printfの書式を確認',message:parsePrintfFormat(printf[1]).error};
     if(!containsArrayElementSyntax(structuralCode)) return {ok:true, matched:false};
     if(!isSupportedArrayStatement(code)) return {ok:false,
       title:`${kind}文本体の配列操作は未対応`,
-      message:`安全なint添字を使った代入・式・printfだけに対応しています。不正な添字式・要素更新は実行しません。未対応の文を含む${kind}全体を実行しません。`};
+      message:`安全なint添字を使った代入・式・printfと単独の後置++・--に対応しています。不正な添字式・式中の要素更新は実行しません。未対応の文を含む${kind}全体を実行しません。`};
     return {ok:true, matched:true};
   }
 
@@ -3388,9 +3572,10 @@ function visualizeCodeUnchecked(trace = null){
           );
         }
 
+        if(parseArrayPostfix(executableLines[index].trim())) continue;
         if(isScanfStatementCandidate(structuralCode)){
-          if(!parseScanfStatement(executableLines[index].trim())){
-            return failure('scanfの形式を確認', '対応する書式と1つのスカラー変数を指定してください。', index);
+          if(!parseScanfStatement(executableLines[index].trim(), true)){
+            return failure('scanfの形式を確認', SCANF_FORMAT_HINT, index);
           }
           continue;
         }
@@ -3466,8 +3651,8 @@ function visualizeCodeUnchecked(trace = null){
         if(!header && !fallback){
           return failure('else ifの書き方を確認', 'else ifでは条件と開き波かっこを同じ行に書いてください。条件チェーン全体は実行しません。', elseIndex);
         }
-        if(header && containsArrayElementSyntax(header[1])){
-          return failure('if条件での配列要素readはまだ未対応', '配列要素を条件式に含む条件チェーン全体は実行しません。', elseIndex);
+        if(header && containsArrayElementSyntax(header[1]) && !isArrayReadCondition(header[1])){
+          return failure('条件式の配列参照を確認', '不正な添字または式があるため、条件チェーン全体は実行しません。', elseIndex);
         }
         const body = parseBranch(elseIndex + 1, depth, elseIndex);
         if(!body.ok) return body;
@@ -3507,7 +3692,7 @@ function visualizeCodeUnchecked(trace = null){
         ...(node.hasElse ? [{ startIndex:node.elseIndex, condition:null, bodyStartIndex:node.elseBodyStartIndex, endIndex:node.elseEndIndex, nestedIfs:node.elseNestedIfs }] : [])
       ];
       for(const branch of branches){
-        if(branch.condition !== null && !inspectConditionalExpressionSyntax(branch.condition)) return branch.startIndex;
+        if(branch.condition !== null && !inspectConditionalExpressionSyntax(branch.condition,true)) return branch.startIndex;
         const nestedMap = new Map(branch.nestedIfs.map(child => [child.startIndex, child]));
         for(let index = branch.bodyStartIndex; index < branch.endIndex; index++){
           const nested = nestedMap.get(index);
@@ -3541,13 +3726,16 @@ function visualizeCodeUnchecked(trace = null){
           ? unsupportedNestedIfForm(structuralCode, ifIndex)
           : failure('if文の書き方を確認', '対応範囲を確定できないif文のため、処理全体は実行しません。', ifIndex);
       }
-      if(containsExplicitCastCandidate(headerMatch[1]) && !inspectConditionalExpressionSyntax(headerMatch[1],options.allowArrayRead === true)){
+      if(needsLogicalParser(headerMatch[1]) && !isArrayReadCondition(headerMatch[1])){
+        return failure('論理式の構文を確認', '未評価の右辺も含め、条件式の書き方を確認してください。', ifIndex);
+      }
+      if(containsExplicitCastCandidate(headerMatch[1]) && !inspectConditionalExpressionSyntax(headerMatch[1],true)){
         return failure('明示変換の構文を確認', '未選択側を含む不正・未対応のcast式があるため、if文全体は実行しません。', ifIndex);
       }
-      if(containsArrayElementSyntax(headerMatch[1]) && !(options.allowArrayRead && depth === 1 && isArrayReadCondition(headerMatch[1]))){
+      if(containsArrayElementSyntax(headerMatch[1]) && !isArrayReadCondition(headerMatch[1])){
         return failure(
-          'if条件での配列要素readはまだ未対応',
-          'このStageでは配列要素を条件式で使用できないため、if文全体は実行しません。', ifIndex
+          'if条件での配列参照を確認',
+          '不正な添字または式があるため、if文全体は実行しません。', ifIndex
         );
       }
 
@@ -3726,14 +3914,14 @@ function visualizeCodeUnchecked(trace = null){
       const branch = branches[index];
       const lineNo = branch.startIndex + 1;
       if(branch.branchKind !== 'else'){
-        const evaluated = evaluateExpression(branch.condition, variables, null, variableTypes);
+        const evaluated = evaluateExpression(branch.condition, variables, resolveArrayRead, variableTypes);
         if(!evaluated.ok){
-          if(containsExplicitCastCandidate(branch.condition) || containsMathFunctionCandidate(branch.condition)) castFailureIndex=branch.startIndex;
+          if(needsLogicalParser(branch.condition) || containsArrayElementSyntax(branch.condition) || containsExplicitCastCandidate(branch.condition) || containsMathFunctionCandidate(branch.condition)) expressionFailureIndex=branch.startIndex;
           addAnalysis(analysis, lineNo, `条件チェーンの条件を評価できませんでした。${context.stopOnRuntimeError ? 'プログラムの実行を停止します。' : '残りの分岐は実行しません。'}`);
           addHint(hints, lineNo, 'if文の条件を評価できません', escapeHtml(evaluated.error));
           warningLines.add(lineNo);
           addStep(lineNo, '条件チェーンの条件を評価できないため、残りの分岐は実行しません。');
-          if(context.stopOnRuntimeError || castFailureIndex !== null){
+          if(context.stopOnRuntimeError || expressionFailureIndex !== null){
             return { status:'execution-stopped', stopKind:'runtime-error', stopIndex:branch.startIndex,
               reason:`${context.insideWhile ? 'while文' : 'for文'}内のif文で実行を停止したため、この行は実行されませんでした。` };
           }
@@ -3768,7 +3956,7 @@ function visualizeCodeUnchecked(trace = null){
           : hasFallbackElse ? 'すべての条件が不成立だったため、else側を実行します。'
           : 'すべての条件が不成立だったため、条件チェーンの後へ進みます。';
         addAnalysis(analysis, lineNo, `${branch.branchKind === 'if' ? 'IF' : 'ELSE IF'}の条件 <code>${escapeHtml(branch.condition)}</code> を判定しました。${explanation}`);
-        addStep(lineNo, `${escapeHtml(branch.condition)}を判定しました。<br>${explanation}`, true, [], decision);
+        addStep(lineNo, `${escapeHtml(branch.condition)}を判定しました。<br>${explanation}`, true, resultArrayViews(evaluated), decision);
         if(!conditionMet){
           markSkippedIfBranch(branch.bodyStartIndex, branch.endIndex, branch.nestedIfs,
             'この条件が不成立だったため、この行は実行されませんでした。',
@@ -3795,12 +3983,12 @@ function visualizeCodeUnchecked(trace = null){
     const parentLoopLabel = context.insideWhile === true ? 'while文' : 'for文';
     const nested = node.depth > 1;
     const lineNo = node.startIndex + 1;
-    const result = evaluateExpression(node.condition, variables, node.allowArrayRead ? resolveArrayRead : null, variableTypes);
+    const result = evaluateExpression(node.condition, variables, resolveArrayRead, variableTypes);
 
     if(!result.ok){
-      if(containsExplicitCastCandidate(node.condition) || containsMathFunctionCandidate(node.condition)) castFailureIndex=node.startIndex;
+      if(needsLogicalParser(node.condition) || containsArrayElementSyntax(node.condition) || containsExplicitCastCandidate(node.condition) || containsMathFunctionCandidate(node.condition)) expressionFailureIndex=node.startIndex;
       const skippedTarget = node.hasElse ? 'if側とelse側の処理' : '中の処理';
-      if(stopOnRuntimeError || castFailureIndex !== null){
+      if(stopOnRuntimeError || expressionFailureIndex !== null){
         addAnalysis(analysis, lineNo, `${nested ? '入れ子の' : ''}if文の条件 <code>${escapeHtml(node.condition)}</code> を評価できませんでした。${skippedTarget}は実行せず、プログラムの実行を停止します。`);
         addHint(hints, lineNo, `${nested ? '入れ子の' : ''}if文の条件を評価できません`, escapeHtml(result.error));
         warningLines.add(lineNo);
@@ -4256,11 +4444,8 @@ function visualizeCodeUnchecked(trace = null){
     if(!header.ok){
       return failure(`${header.error} C言語として正しい形であっても、現在のVisualizerの対応範囲外である場合は実行しません。`);
     }
-    if(containsArrayElementSyntax(structuralCode)){
-      return failure(
-        'このStageではwhile条件で配列要素を使用できません。while文全体を条件判定前に停止します。',
-        'while条件での配列要素readはまだ未対応'
-      );
+    if((needsLogicalParser(header.condition) || containsArrayElementSyntax(header.condition)) && !isArrayReadCondition(header.condition)){
+      return failure('条件式の演算子や添字を確認してください。', 'while条件の構文を確認');
     }
     if(!range.closed){
       return failure('while文を閉じる波かっこを確認できないため、条件判定を含めて実行しません。', 'while文の終わりを確認');
@@ -4361,9 +4546,13 @@ function visualizeCodeUnchecked(trace = null){
       if(/^else\b/.test(structuralBodyCode)){
         return failure('対応するif文を安全に確定できないelseがあります。while文全体を実行しません。', 'このelse付きif文は未対応', index);
       }
+      if(parseArrayPostfix(trimmed)){
+        bodyItems.push({type:'simple',index});
+        continue;
+      }
       if(isScanfStatementCandidate(structuralBodyCode)){
-        if(!parseScanfStatement(trimmed)){
-          return failure('対応する書式と1つのスカラー変数を指定してください。', 'scanfの形式を確認', index);
+        if(!parseScanfStatement(trimmed, true)){
+          return failure(SCANF_FORMAT_HINT, 'scanfの形式を確認', index);
         }
         bodyItems.push({type:'simple',index});
         continue;
@@ -4441,6 +4630,18 @@ function visualizeCodeUnchecked(trace = null){
 
   function whileDisplayPrefix(label){
     return `<strong>【${label}】</strong> `;
+  }
+
+  // Keep only already budgeted input records and their stdout boundaries.
+  // Nested omissions have already collected the inputs in their own interval.
+  function omittedInputRecords(original, start, end){
+    const omittedInputs = [];
+    for(let i=start; i<end; i++){
+      const {lineNo, outputAtStep, scanfInput, omittedInputs:inner} = original[i];
+      if(inner) omittedInputs.push(...inner);
+      if(scanfInput) omittedInputs.push({lineNo, outputAtStep, scanfInput});
+    }
+    return omittedInputs.length ? {omittedInputs} : {};
   }
 
   // while文の各反復が生成した説明範囲を記録し、実行完了後に表示用履歴だけを整えます。
@@ -4548,6 +4749,7 @@ function visualizeCodeUnchecked(trace = null){
             lineNo:firstLineNo,
             text:omissionText(omittedFirst, omittedLast),
             stepKind:'loop-omission',
+            ...omittedInputRecords(originalSteps, record.after.stepLength, lastRecord.before.stepLength),
             omittedRange:{first:omittedFirst, last:omittedLast, kind:'while', sourceLine:firstLineNo},
             ...(lastRecord.before.arrayViews.length ? {arrayViews:lastRecord.before.arrayViews} : {}),
             outputAtStep:omittedState.outputAtStep,
@@ -4582,7 +4784,7 @@ function visualizeCodeUnchecked(trace = null){
     const tail = ending.match(/^while\s*(\(.*\))\s*;$/);
     const condition = tail && tail[1].slice(1, -1).trim();
     if(!closer.startsWith('}') || !condition || endIndex >= executionEndIndex ||
-       !inspectConditionalExpressionSyntax(condition)){
+       !inspectConditionalExpressionSyntax(condition,true)){
       return fail(Math.min(endIndex, executionEndIndex - 1), 'do-whileの末尾に、対応する条件を使った while(条件); が必要です。');
     }
     return inspectSupportedWhile(startIndex, {
@@ -4632,7 +4834,7 @@ function visualizeCodeUnchecked(trace = null){
         }
 
         trace?.body('body-end', iteration, conditionLine);
-        const evaluated = evaluateExpression(node.condition, variables, null, variableTypes);
+        const evaluated = evaluateExpression(node.condition, variables, resolveArrayRead, variableTypes);
         if(!evaluated.ok){
           addHint(hints, conditionLine, 'do-whileの条件を評価できません', escapeHtml(evaluated.error));
           warningLines.add(conditionLine);
@@ -4658,7 +4860,7 @@ function visualizeCodeUnchecked(trace = null){
           (met ? (nextAction === 'limit' ? '成立しましたが、安全上限のため停止します。' :
             '成立したため、doブロックへ戻ります。') : '不成立のため、ループを終了します。');
         addAnalysis(analysis, conditionLine, explanation);
-        addStep(conditionLine, explanation, true, [], null, null, decision);
+        addStep(conditionLine, explanation, true, resultArrayViews(evaluated), null, null, decision);
         if(!met) return settle('normal');
         if(nextAction === 'limit'){
           warningLines.add(conditionLine);
@@ -4689,7 +4891,7 @@ function visualizeCodeUnchecked(trace = null){
     let enteredBodyCount = 0;
 
     while(true){
-      const conditionResult = evaluateExpression(node.condition, variables, null, variableTypes);
+      const conditionResult = evaluateExpression(node.condition, variables, resolveArrayRead, variableTypes);
       if(!conditionResult.ok){
         const errorPrefix = whileDisplayPrefix('条件判定エラー');
         addAnalysis(analysis, lineNo, `${errorPrefix}while文の条件 <code>${escapeHtml(node.condition)}</code> を評価できませんでした。`);
@@ -4737,7 +4939,7 @@ function visualizeCodeUnchecked(trace = null){
         const endLabel = enteredBodyCount === 0 ? '最初の条件判定／終了判定' : '終了判定';
         const endPrefix = whileDisplayPrefix(endLabel);
         addAnalysis(analysis, lineNo, `${endPrefix}<strong>while文の条件：</strong> ${conditionExplanation}条件が成立しなかったため、while文の本体へは進みません。`);
-        addStep(lineNo, `${endPrefix}while文の条件 ${escapeHtml(node.condition)} を判定しました。<br>条件が成立しなかったため、while文の本体へは進みません。`, true, [], null, null, loopDecision);
+        addStep(lineNo, `${endPrefix}while文の条件 ${escapeHtml(node.condition)} を判定しました。<br>条件が成立しなかったため、while文の本体へは進みません。`, true, resultArrayViews(conditionResult), null, null, loopDecision);
         const whileEndPrefix = whileDisplayPrefix('while終了');
         addAnalysis(analysis, node.endIndex + 1, `${whileEndPrefix}while文の最終条件が成立しなかったため、後続の処理へ進みます。`);
         addStep(lineNo, `${whileEndPrefix}while文を終了します。`);
@@ -4748,7 +4950,7 @@ function visualizeCodeUnchecked(trace = null){
       if(enteredBodyCount >= MAX_WHILE_ITERATIONS){
         const conditionPrefix = whileDisplayPrefix(`${enteredBodyCount + 1}回目へ進む条件判定`);
         addAnalysis(analysis, lineNo, `${conditionPrefix}<strong>while文の条件：</strong> ${conditionExplanation}条件が成立したため、本来は${enteredBodyCount + 1}回目の本体へ進む必要があります。`);
-        addStep(lineNo, `${conditionPrefix}while文の条件 ${escapeHtml(node.condition)} を判定しました。<br>条件が成立したため、本来は${enteredBodyCount + 1}回目の本体へ進む必要があります。`, true, [], null, null, loopDecision);
+        addStep(lineNo, `${conditionPrefix}while文の条件 ${escapeHtml(node.condition)} を判定しました。<br>条件が成立したため、本来は${enteredBodyCount + 1}回目の本体へ進む必要があります。`, true, resultArrayViews(conditionResult), null, null, loopDecision);
 
         const safetyPrefix = whileDisplayPrefix('安全上限停止');
         const safetyMessage = `while文は本体を ${MAX_WHILE_ITERATIONS} 回実行済みです。次の本体へ入ると ${enteredBodyCount + 1} 回目になるため、C Code Visualizerが安全のため停止しました。これはC言語自体の制限ではありません。条件がfalseへ近づくよう、値が変化しているか確認してみましょう。`;
@@ -4769,7 +4971,7 @@ function visualizeCodeUnchecked(trace = null){
       const iterationNumber = enteredBodyCount + 1;
       const activeIteration = explanationHistory.beginIteration(iterationNumber);
       addAnalysis(analysis, lineNo, `<strong>while文の条件：</strong> ${conditionExplanation}条件が成立したため、while文の本体へ進みます。`);
-      addStep(lineNo, `while文の条件 ${escapeHtml(node.condition)} を判定しました。<br>条件が成立したため、while文の本体へ進みます。`, true, [], null, null, loopDecision);
+      addStep(lineNo, `while文の条件 ${escapeHtml(node.condition)} を判定しました。<br>条件が成立したため、while文の本体へ進みます。`, true, resultArrayViews(conditionResult), null, null, loopDecision);
       enteredBodyCount++;
       trace?.body('body-enter', enteredBodyCount, lineNo);
 
@@ -4885,11 +5087,18 @@ function visualizeCodeUnchecked(trace = null){
     if(!header.ok){
       return failure(`${header.error} C言語として正しい形であっても、現在のVisualizerの対応範囲外である場合は実行しません。`);
     }
-    if(containsArrayElementSyntax(structuralCode)){
+    if(containsArrayElementSyntax(header.initialization.expression) ||
+       (header.update.type === 'assignment' && containsArrayElementSyntax(header.update.expression))){
       return failure(
-        'このStageではforヘッダで配列要素を使用できません。外側のfor文全体を初期化前に停止します。',
-        'forヘッダでの配列要素の参照／代入は未対応'
+        '配列要素の参照はforの条件部だけで使用できます。初期化部と更新部では使用できません。',
+        'forの初期化部・更新部での配列参照は未対応'
       );
+    }
+    if(needsLogicalParser(header.condition) && !isArrayReadCondition(header.condition)){
+      return failure('初期化前に論理式の演算子と左右の式を確認してください。', 'for条件の構文を確認');
+    }
+    if(containsArrayElementSyntax(header.condition) && !isArrayReadCondition(header.condition)){
+      return failure('forの条件部では対応する添字式による配列要素の参照だけが可能です。', 'for文の配列参照を確認');
     }
     if(forDepth > MAX_FOR_NESTING_DEPTH){
       return failure(
@@ -5030,9 +5239,13 @@ function visualizeCodeUnchecked(trace = null){
       if(hasMultipleStatementsOnOneLine(trimmed)){
         return failure('for文の本体に1行で複数の文が書かれています。本体を部分実行せず、この地点で停止します。', 'for文本体の改行を確認', index);
       }
+      if(parseArrayPostfix(trimmed)){
+        bodyItems.push({type:'simple',index});
+        continue;
+      }
       if(isScanfStatementCandidate(structuralBodyCode)){
-        if(!parseScanfStatement(trimmed)){
-          return failure('対応する書式と1つのスカラー変数を指定してください。', 'scanfの形式を確認', index);
+        if(!parseScanfStatement(trimmed, true)){
+          return failure(SCANF_FORMAT_HINT, 'scanfの形式を確認', index);
         }
         bodyItems.push({type:'simple',index});
         continue;
@@ -5296,6 +5509,7 @@ function visualizeCodeUnchecked(trace = null){
             lineNo:firstLineNo,
             text:omissionText(omittedFirst, omittedLast),
             stepKind:'loop-omission',
+            ...omittedInputRecords(originalSteps, record.after.stepLength, lastRecord.before.stepLength),
             omittedRange:{first:omittedFirst, last:omittedLast, kind:'for', sourceLine:firstLineNo},
             // 最終表示反復の開始直前＝省略区間終了時。強調を持ち越しません。
             ...(lastRecord.before.arrayViews.length ? {arrayViews:lastRecord.before.arrayViews} : {}),
@@ -5346,7 +5560,7 @@ function visualizeCodeUnchecked(trace = null){
     let iterationCount = 0;
     while(true){
       const activeIteration = explanationHistory.beginIteration(iterationCount + 1);
-      const conditionResult = evaluateExpression(node.condition, variables, null, variableTypes);
+      const conditionResult = evaluateExpression(node.condition, variables, resolveArrayRead, variableTypes);
       if(!conditionResult.ok){
         const conditionErrorPrefix = forExplanationPrefix(node, '条件判定エラー', parentLocation);
         addAnalysis(analysis, lineNo, `${conditionErrorPrefix}for文の条件 <code>${escapeHtml(node.condition)}</code> を評価できませんでした。`);
@@ -5409,7 +5623,7 @@ function visualizeCodeUnchecked(trace = null){
         nextAction:reachesSafetyLimit ? 'limit' : conditionMet ? 'body' : 'exit'
       };
       addStep(lineNo, `${conditionDisplayPrefix}for文の条件 ${escapeHtml(node.condition)} を判定しました。<br>${nextAction}`,
-        true, [], null, null, loopDecision);
+        true, resultArrayViews(conditionResult), null, null, loopDecision);
 
       if(!conditionMet){
         const endDisplayPrefix = forExplanationPrefix(
@@ -5755,8 +5969,8 @@ function visualizeCodeUnchecked(trace = null){
 
     if(!/^if\s*\(/.test(structuralCode)){
       const result = processSimpleLine(lines[index], index);
-      if(result === 'cast-error'){
-        executionStop={index,stopKind:'runtime-error',reason:'明示変換・数学組込を含む式を安全に評価できないため、この行は実行されませんでした。'};
+      if(result === 'expression-error'){
+        executionStop={index,stopKind:'runtime-error',reason:'式を安全に評価できないため、この行は実行されませんでした。'};
         break;
       }
       if(result === 'program-ended'){
@@ -5807,8 +6021,8 @@ function visualizeCodeUnchecked(trace = null){
     }
 
     const ifResult = executeIfNode(block, { insideFor:false, stopOnRuntimeError:false });
-    if(castFailureIndex !== null){
-      executionStop={index:castFailureIndex,stopKind:'runtime-error',reason:'明示変換・数学組込を含む式を安全に評価できないため、この行以降は実行されませんでした。'};
+    if(expressionFailureIndex !== null){
+      executionStop={index:expressionFailureIndex,stopKind:'runtime-error',reason:'式を安全に評価できないため、この行以降は実行されませんでした。'};
       break;
     }
     if(ifResult.status === 'program-ended'){
@@ -5917,8 +6131,8 @@ function visualizeCodeUnchecked(trace = null){
   function renderArrayCard(name, array, accesses = []){
     const hasUninitialized = array.values.some(value => value === UNINITIALIZED);
     const cells = array.values.map((value, index) => {
-      const displayValue = value === UNINITIALIZED ? '—' : String(value);
-      const valueLabel = value === UNINITIALIZED ? 'まだ値が入っていません' : `値 ${value}`;
+      const displayValue = value === UNINITIALIZED ? '—' : displayScalarValue(value, array.type);
+      const valueLabel = value === UNINITIALIZED ? 'まだ値が入っていません' : `値 ${displayValue}`;
       const access = accesses.find(item => item.index === index) || null;
       const accessLabel = access?.mode === 'read'
         ? '参照'
@@ -5949,7 +6163,7 @@ function visualizeCodeUnchecked(trace = null){
       <section class="array-card" aria-label="配列 ${escapeHtml(name)}">
         <div class="array-card-header">
           <strong>配列 <code class="array-name">${escapeHtml(name)}</code></strong>
-          <span class="array-type">int[${array.length}]</span>
+          <span class="array-type">${array.type}[${array.length}]</span>
         </div>
         ${resolution}
         <div class="array-scroll" tabindex="0" aria-label="配列 ${escapeHtml(name)} の要素一覧">

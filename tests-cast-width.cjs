@@ -33,7 +33,43 @@ for(const [width,value,expected] of [[2,0,' 0'],[2,7,' 7'],[2,15,'15'],[2,90,'90
 for(const value of [0,15])await test('4B','degree literal '+value,async()=>{const r=await engine(main('printf("%2d° ",'+value+');'));assert(!r.hasWarnings);assert.equal(r.output,(value===0?' 0':'15')+'° ');return {output:r.output};});
 await test('4B','mixed fields Japanese escape and linked printf',async()=>{const r=await engine(main('double d=2.5;\nchar c=\'A\';\nprintf("値=%3d/%c %.3f\\n",7,c,d);\nprintf("[%5d]",-1);'));assert(!r.hasWarnings);assert.equal(r.output,'値=  7/A 2.500\n[   -1]');return {output:r.output};});
 for(const [format,value,expected] of [['%f','2.5','2.500000'],['%lf','2.5','2.500000'],['%.3f','1.23456','1.235'],['%.3lf','-1.23456','-1.235'],['%.3f','-0.0','-0.000'],['%.0f','2.5','3'],['%.20f','1.0','1.00000000000000000000']])await test('4B','existing real format '+format+' '+value,async()=>{const r=await engine(main('double d='+value+';\nprintf("'+format+'",d);'));assert(!r.hasWarnings);assert.equal(r.output,expected);return {output:r.output};});
-for(const format of ['%02d','%-2d','%0d','%00d','%*d','%n','%65d','%99999999999999999999999999999999d','%2.1d','%2ld','%2f','%2c','%+2d','% 2d','%2u','%.21f','%%'])await test('4B','reject entire format '+format,async()=>{const a=await p.evaluate(format=>parsePrintfFormat('BEFORE'+format+'AFTER'),format);assert(!a.ok);const r=await engine(main('printf("BEFORE'+format+'AFTER",1);'));assert(r.hasWarnings);assert(!r.output.includes('BEFORE'));return {parse:a,diagnostics:r.diagnostics};});
+for(const [format, value, expected] of [
+  ['%2f', '4.25', '4.250000'],
+  ['%6.2f', '11.0/3', '  3.67'],
+  ['%8.2lf', '-3.1251', '   -3.13'],
+  ['%3.2f', '-1234.8751', '-1234.88'],
+  ['%5.0f', '2.5', '    3'],
+  ['%5.0f', '-2.5', '   -3'],
+  ['%9.2f', '-0.0', '    -0.00'],
+  ['%32.2f', '1000000000000000000000.0', '       1000000000000000000000.00'],
+  ['%64.20f', '1.5', ' '.repeat(42) + '1.50000000000000000000']
+]){
+  await test('4B', 'floating field ' + format + ' for ' + value, async()=>{
+    const r = await engine(main('printf("[' + format + ']",' + value + ');'));
+    assert(!r.hasWarnings);
+    assert.equal(r.output, '[' + expected + ']');
+    assert.equal(r.recordingBudget.used.outputCharacters, r.output.length);
+    assert.equal(r.steps.find(step=>step.printfOutput).printfOutput.text, r.output);
+    return {output:r.output};
+  });
+}
+await test('4B', 'floating width in Function Assist', async()=>{
+  const code = 'double ident(double x);\n' + main('double v;\nv=ident(-1.25);\nprintf("%8.2lf",v);')
+    + 'double ident(double x){return x;}';
+  const r = await core(code);
+  assert(r.ok, JSON.stringify(r.diagnostics));
+  assert.equal(r.output, '   -1.25');
+  return {output:r.output};
+});
+for(const format of ['%65.2f','%6.21f','%06.2f','%999999999999999999999.2lf']){
+  await test('4B', 'reject invalid floating field ' + format, async()=>{
+    const r = await engine(main('printf("BEFORE' + format + '",1.5);'));
+    assert(r.hasWarnings);
+    assert.equal(r.output, '');
+    return r.diagnostics;
+  });
+}
+for(const format of ['%02d','%-2d','%0d','%00d','%*d','%n','%65d','%99999999999999999999999999999999d','%2.1d','%2ld','%2c','%+2d','% 2d','%2u','%.21f','%%'])await test('4B','reject entire format '+format,async()=>{const a=await p.evaluate(format=>parsePrintfFormat('BEFORE'+format+'AFTER'),format);assert(!a.ok);const r=await engine(main('printf("BEFORE'+format+'AFTER",1);'));assert(r.hasWarnings);assert(!r.output.includes('BEFORE'));return {parse:a,diagnostics:r.diagnostics};});
 for(const body of ['printf("%2d",2.5);','printf("%2d %2d",1);','printf("%2d",1,2);'])await test('4B','argument contract '+body,async()=>{const r=await engine(main(body));assert(r.hasWarnings);assert.equal(r.output,'');return r.diagnostics;});
 await test('4B','width in Function Assist and unchanged output budget',async()=>{const code='int f(int n);\n'+main('int n;\nn=f(7);\nprintf("%5d",n);')+'int f(int n){return n;}';const r=await core(code);assert(r.ok);assert.equal(r.output,'    7');assert.equal(r.limits.outputCharacters,65536);const big='int f(int n);\n'+main('int n;\nn=f(7);\n'+Array(33).fill('printf("'+'%64d'.repeat(32)+'",'+Array(32).fill('n').join(',')+');').join('\n'))+'int f(int n){return n;}';const fail=await core(big);assert.equal(fail.status,'safety-stop');assert.equal(fail.diagnostics[0].code,'OUTPUT_LIMIT');assert(fail.output.length<=65536);return {output:r.output,limitedOutputLength:fail.output.length,diagnostics:fail.diagnostics};});
 for(const kind of ['for','while'])await test('4B','unexecuted loop bad width '+kind,async()=>{const header=kind==='for'?'for(i=0;i<0;i++){':'while(i<0){';const r=await engine(main('int i=9;\n'+header+'\nprintf("%65d",i);\n}\nprintf("WRONG");'));assert(r.hasWarnings);assert.equal(vars(r).get('i'),'9');assert.equal(r.output,'');return r.diagnostics;});

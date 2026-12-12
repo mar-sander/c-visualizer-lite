@@ -33,7 +33,7 @@ for(const [name,code,diag] of [
  ['missing definition',program().split('double measure(double p0)')[0],'MISSING_FUNCTION_DEFINITION'],
  ['reserved parameter',program().replace('double p0){','double return){'),'FUNCTION_SIGNATURE_UNSUPPORTED'],
  ['shadow function',program({before:'int measure=2;'}),'CALLEE_SHADOWED'],
- ['callee loop',program({body:'while(0){p0=p0+1;}\nreturn p0;'}),'FUNCTION_CONTROL_UNSUPPORTED'],
+ ['callee while missing braces',program({body:'while(0)p0=p0+1;\nreturn p0;'}),'FUNCTION_CONTROL_UNSUPPORTED'],
 ])await test('3A','reject '+name,async()=>{const r=await inspect(code);assert.equal(r.route,'DIAGNOSTIC');assert(r.catalog.diagnostics.some(d=>d.code===diag),JSON.stringify(r.catalog.diagnostics));});
 for(const args of ['',',','1,','1,2','p0+1','a++','(1.5)','1e3','0x2','2.0f','a[0]','&a','measure(1)','1;printf("WRONG")','NaN()'])await test('3A','reject argument '+args,async()=>{const r=await inspect(program({args}));assert.equal(r.route,'DIAGNOSTIC');});
 await test('3A','no-function NORMAL remains',async()=>assert.equal((await inspect(main('int a=1;'))).route,'NORMAL'));
