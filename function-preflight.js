@@ -7,8 +7,9 @@ const FunctionPreflight = (() => {
   const TYPES = new Set(['int', 'float', 'double', 'char', 'void', 'long', 'short', 'unsigned', 'signed', 'const', 'static', 'extern', 'struct', 'union', 'enum', 'typedef', 'volatile']);
   const NON_CALLS = new Set([...TYPES, 'if', 'else', 'for', 'while', 'switch', 'return', 'sizeof', '_Alignof', 'do', 'case']);
   const BUILTINS = new Set(['printf', 'scanf']);
-  const MATH_NAMES = new Set(['sin','cos','tan']);
   const math = typeof SafeMathBuiltins!=='undefined' ? SafeMathBuiltins : typeof module==='object' && module.exports && typeof require==='function' ? require('./safe-math-builtins.js') : null;
+  // Keep reserved-name diagnostics available when the registry failed to load.
+  const MATH_NAMES = new Set(math?.names ?? ['sin','cos','tan','sqrt','atan']);
   const FUNCTION_TYPES = new Set(['int', 'float', 'double']);
   const MAX_PARAMETERS = 4;
   const RESERVED_NAMES = new Set([...NON_CALLS, 'auto','break','continue','default','goto','register','restrict','volatile','_Atomic','_Bool','_Complex','_Generic','_Imaginary','_Noreturn','_Static_assert','_Thread_local']);
@@ -289,7 +290,7 @@ const FunctionPreflight = (() => {
     }
 
     for(const fn of functions){
-      if(MATH_NAMES.has(fn.name)) diagnose('MATH_NAME_COLLISION','sin/cos/tanは予約済み数学組込名です。ユーザー関数を置き換えて実行しません。',fn.definitions[0]?.headerRange || fn.declarations[0]?.headerRange,'UNSUPPORTED');
+      if(MATH_NAMES.has(fn.name)) diagnose('MATH_NAME_COLLISION',fn.name+'は予約済み数学組込名です。ユーザー関数を置き換えて実行しません。',fn.definitions[0]?.headerRange || fn.declarations[0]?.headerRange,'UNSUPPORTED');
       for(const p of fn.parameters || [])if(MATH_NAMES.has(p.name))diagnose('MATH_NAME_COLLISION','数学組込名は仮引数名に使えません。',fn.definitions[0]?.headerRange || fn.declarations[0]?.headerRange,'UNSUPPORTED');
     }
     for(let i=0;i<tokens.length;i++)if(identifier(i) && MATH_NAMES.has(value(i)) && value(i+1)!=='('){
@@ -413,7 +414,10 @@ const FunctionPreflight = (() => {
           const doTail = ch==='while' && (value(index-1)==='}' && value(pairs.get(index-1)-1)==='do');
           const hasDoChild = ch==='for' && block && tokens.some(t=>t.value==='do' &&
             t.range.start.offset>block.start.offset && t.range.end.offset<block.end.offset);
-          if(fn.name !== 'main' && (ch==='switch' || ch==='while' && !withinDo && !doTail ||
+          // The execution core validates every expression and block before the first call.
+          const directWhile = ch==='while' && curly===open && index===start && block &&
+            value(index+1)==='(' && pairs.get(index+1)>index+2;
+          if(fn.name !== 'main' && (ch==='switch' || ch==='while' && !withinDo && !doTail && !directWhile ||
             ch==='for' && !(allowSubfunctionFor && (withinDo || hasDoChild || supportedFor(index,start))))) diagnose('FUNCTION_CONTROL_UNSUPPORTED', 'サブ関数内のループ等は初期実行範囲外です。', tokens[index].range, 'UNSUPPORTED');
         }
         if(ch === ';' && parents[index] === curly) statementStarts.set(curly, index + 1);
@@ -435,7 +439,7 @@ const FunctionPreflight = (() => {
           if(value(index-1)==='.' || value(index-1)==='>')diagnose('MATH_CALL_FORM','member/間接的な数学呼出は対応外です。',at,'UNSUPPORTED');
           if(byName.has(callee) || locals.some(x=>x.name===callee))diagnose('MATH_NAME_COLLISION','数学組込名と宣言が衝突しています。',at,'UNSUPPORTED');
           if(!directives.some(d=>d.kind==='include' && /^#\s*include\s*<math\.h>\s*(?:\/\/[^\n]*|\/\*[^]*?\*\/)?$/.test(d.text)))diagnose('MATH_HEADER_REQUIRED','数学組込には #include <math.h> が必要です。',at,'UNSUPPORTED');
-          if(args.length!==1 || args.some(([a,b])=>a===b))diagnose('MATH_ARGUMENT_COUNT','sin/cos/tanの引数は数値式1個だけです。',at,'UNSUPPORTED');
+          if(args.length!==1 || args.some(([a,b])=>a===b))diagnose('MATH_ARGUMENT_COUNT',callee+'の引数は数値式1個だけです。',at,'UNSUPPORTED');
           else if(typeof inspectConditionalExpressionSyntax!=='function')diagnose('MATH_SYNTAX_UNAVAILABLE','数学式の共有構文検査を利用できません。構造だけから実行可能とは判定しません。',at,'UNSUPPORTED');
           else{
             const argument=expressionSource(args[0][0],args[0][1]),comparison=findComparison(stripWrappingParentheses(argument));
@@ -444,7 +448,7 @@ const FunctionPreflight = (() => {
           continue;
         }
         if(BUILTINS.has(callee) && !byName.has(callee)){
-          if(fn.name !== 'main' && callee === 'printf') diagnose('SUBFUNCTION_OUTPUT_UNSUPPORTED', 'サブ関数内printfは実行範囲外です。', tokenRange(index, callEnd + 1), 'UNSUPPORTED');
+          if(fn.name !== 'main' && callee === 'printf' && (enclosingCurly(index)!==open || !['{','}',';'].includes(value(index-1)) || value(callEnd+1)!==';')) diagnose('SUBFUNCTION_OUTPUT_UNSUPPORTED', 'サブ関数では直下の単独printf文だけに対応しています。', tokenRange(index, callEnd + 1), 'UNSUPPORTED');
           continue;
         }
         if(calls.length+mathCalls.length >= LIMITS.calls){ diagnose('CALL_LIMIT', '構造検査の暫定呼出数上限を超えています。', tokens[index].range, 'UNSUPPORTED'); break; }

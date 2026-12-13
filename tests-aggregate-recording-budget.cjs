@@ -17,6 +17,18 @@ await limits();
 const boundaryCode=main('int n=7;\nprintf("%5d",n);\nn=9;');let cost;
 await test('production normal result and measured costs',async()=>{const a=await engine(boundaryCode);assert(!a.r.hasWarnings);assert.equal(a.r.output,'    7');cost=a.r.recordingBudget.used;assert.equal(cost.steps,4);assert.equal(cost.outputCharacters,5);assert.equal(cost.outputSnapshotCharacters,15);return {cost,ms:a.ms};});
 for(const resource of ['steps','outputCharacters','outputSnapshotCharacters','snapshotCells','metadataCharacters'])for(const delta of [-1,0,1])await test(resource+' capacity '+(delta<0?'demand-1':delta===0?'exact':'demand+1'),async()=>{const limit=cost[resource]+delta;await limits({[resource]:limit});const a=await engine(boundaryCode);if(delta<0)stopped(a.r,resource);else{assert(!a.r.hasWarnings,JSON.stringify(a.r.warningText));assert.equal(a.r.output,'    7');}return {limit,used:a.r.recordingBudget.used,stop:a.r.executionStop,ms:a.ms};});
+await test('floating padding counts before committing a mixed printf', async()=>{
+  const code = main('printf("A");\nprintf("B%6.2f",1.25);');
+  await limits({outputCharacters:7});
+  const stoppedRun = await engine(code);
+  stopped(stoppedRun.r, 'outputCharacters');
+  assert.equal(stoppedRun.r.output, 'A');
+  await limits({outputCharacters:8});
+  const exact = await engine(code);
+  assert(!exact.r.hasWarnings);
+  assert.equal(exact.r.output, 'AB  1.25');
+  return {prefix:stoppedRun.r.output, output:exact.r.output};
+});
 for(const [name,body,resource,limit]of [
  ['output rejected before append','int n=7;\nprintf("A");\nprintf("%64d",n);\nn=9;', 'outputCharacters',10],
  ['scalar mutation rollback','int n=1;\nn=9;\nprintf("AFTER");','steps',1],

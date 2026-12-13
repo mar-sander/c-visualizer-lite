@@ -26,7 +26,26 @@ const sumTo = fnMain('int sum_to(int n){\nint i=1,sum=0;\ndo{\nsum=sum+i;\ni++;\
 const readValue = fnMain('float read_value(void){\nint n;\ndo{\nscanf("%d",&n);\n}while(n==0);\nreturn (float)n/2;\n}',
   'float result;\nresult=read_value();\nprintf("%f\\n",result);');
 const reciprocalOutput = 'n を入力：'.repeat(3)+'4 の逆数は0.250000\n';
+const average = main('int a,b,c,sum;\nfloat mean;\nprintf("P");\nscanf("%d %d %d",&a,&b,&c);\nsum=a+b+c;\nmean=(float)sum/3;\nprintf("%d %f",sum,mean);');
+const roots = '#include <math.h>\n'+main([
+  'float a,b,c,d;', 'scanf("%f%f%f",&a,&b,&c);', 'd=b*b-4*a*c;',
+  'if(d>0){', 'printf("%f %f",(-b+sqrt(d))/(2*a),(-b-sqrt(d))/(2*a));',
+  '}else if(d==0){', 'printf("%f",-b/(2*a));', '}else{', 'printf("imag");', '}'
+].join('\n'));
+const paired = main('int i,a,b,s=0;\nfor(i=0;i<2;i++){\nif(i>=0){\nscanf("%d%d",&a,&b);\ns=s+a+b;\n}\n}\nprintf("%d",s);');
+const readPair = fnMain('double pair(void){\nint x;\ndouble y;\nscanf("%d %lf",&x,&y);\nreturn x+y;\n}',
+  'double r;\nr=pair();\nprintf("%.2f",r);');
+const arrayInput=main('int i,a[5],sum=0;\nfor(i=0;i<5;i++){\nscanf("%d",&a[i]);\nsum=sum+a[i];\nprintf("%d ",sum);\n}\nprintf("%.2f",(float)sum/5);');
+const mixedInput=main('int i=0,a[2];\nscanf("%d%d %d",&i,&a[i],&a[(i+1)]);\nprintf("%d %d %d",i,a[0],a[1]);');
 const fixtures = [
+  ['array-input',arrayInput,'1\n2\n3\n4\n6','1 3 6 10 16 3.20'],
+  ['mixed-input',mixedInput,'1\n7\n8','1 7 8'],
+  ['average',average,'2\n4\n5','P11 3.666667'],
+  ['distinct',roots,'1\n-3\n2','2.000000 1.000000'],
+  ['repeated',roots,'1\n2\n1','-1.000000'],
+  ['imaginary',roots,'1\n0\n1','imag'],
+  ['pairs',paired,'1\n2\n3\n4','10'],
+  ['subroutine',readPair,'5\n1.25','6.25','function'],
   ['01',reciprocal,'0\n0\n4',reciprocalOutput],
   ['02',branch,'1\n12','12\n'],
   ['02 skip',branch,'2','SKIP\n'],
@@ -72,7 +91,13 @@ async function checks(){
       assert.deepEqual(list(casts.map(c=>c.sourceValue)),[3,1]);
     }
   });
-  for(const [code,inputs,route] of [[reciprocal,['','0','0\n0','0\n0\n4'],'normal'],
+  for(const [code,inputs,route] of [
+    [arrayInput,['','1','1\n2','1\n2\n3','1\n2\n3\n4','1\n2\n3\n4\n6'],'normal'],
+    [mixedInput,['','1','1\n7','1\n7\n8'],'normal'],
+    [average,['','2','2\n4','2\n4\n5'],'normal'],
+    [paired,['','1','1\n2','1\n2\n3','1\n2\n3\n4'],'normal'],
+    [readPair,['','5','5\n1.25'],'function'],
+    [reciprocal,['','0','0\n0','0\n0\n4'],'normal'],
     [branch,['','1','1\n12'],'normal'],[sumInput,['','2','2\n3','2\n3\n4'],'normal'],
     [readValue,['','0','0\n3'],'function']]){
     await test('progressive input ordinal and committed prefix '+inputs.at(-1)+' '+route,()=>{
@@ -88,6 +113,347 @@ async function checks(){
       }
     });
   }
+  await test('multi scanf validates every destination before the first write',()=>{
+    for(const args of ['&a,&missing','&a,&d','&a','&a,&a,&a','&a,a']){
+      const code=main('int a=9;\ndouble d;\nscanf("%d%d",'+args+');\nprintf("WRONG");');
+      const {result,log}=run(code,'1\n2');
+      assert(result.hasWarnings);
+      assert.equal(new Map(result.variables).get('a'),'9');
+      assert.equal(result.output,'');
+      assert(!log.events.some(e=>e.kind==='scanf'));
+    }
+    const bad=run(readPair.replace('%d %lf','%d %f'),'1\n2','function');
+    assert.equal(bad.result.diagnostics[0].code,'SCANF_TYPE');
+    assert(!bad.log.events.some(e=>e.kind==='scanf'));
+  });
+  await test('multi scanf keeps the valid prefix on bad data, skips blanks and leaves surplus',()=>{
+    const partial=run(average,'2\n \nBAD\n5');
+    assert(partial.result.hasWarnings);
+    assert.equal(partial.result.output,'P');
+    assert.deepEqual(partial.log.events.filter(e=>e.kind==='scanf').map(e=>e.input.target),['a']);
+    const done=run(average,'2\n \n4\n5\nunused');
+    assert.equal(done.result.output,'P11 3.666667');
+    assert.deepEqual(done.log.events.filter(e=>e.kind==='scanf').map(e=>e.input.lineIndex),[0,2,3]);
+    assert(run(average,'2 4 5').result.hasWarnings);
+    const bad=run(readPair,'5\nbad','function');
+    assert.equal(bad.result.status,'error');
+    assert.equal(bad.log.events.filter(e=>e.kind==='scanf').length,1);
+  });
+  await test('numeric trailing spaces do not wait for or consume another row',()=>{
+    const code=main('int n;\nfloat x;\ndouble y;\nscanf("%d%f  ",&n,&x);\nprintf("%d",n);\nscanf("%lf ",&y);\nprintf(" %.2f",x+y);');
+    const plain=code.replace('%f  "','%f"').replace('%lf "','%lf"');
+    for(const [input,target] of [['','n'],['6','x'],['6\n2.5','y'],['6\n2.5\n1.25',null]]){
+      const {result,log}=run(code,input);
+      assert.equal(result.inputRequest?.target??null,target);
+      assert.equal(result.output,target==='y'?'6':target?'':'6 3.75');
+      assert.deepEqual(log.events,run(plain,input).log.events);
+    }
+    assert(run(code,'6\nBAD').result.hasWarnings);
+    for(const spaces of [126,127]){
+      const single=main('int n;\nscanf("%d'+' '.repeat(spaces)+'",&n);\nprintf("%d",n*(n+1)/2);');
+      const {result}=run(single,'6');
+      assert.equal(result.hasWarnings,spaces===127);
+      assert.equal(result.output,spaces===126?'21':'');
+    }
+    const pair=readPair.replace('%d %lf','%d %lf ');
+    assert.equal(run(pair,'5','function').result.inputRequest.target,'y');
+    assert.equal(run(pair,'5\n1.25','function').result.output,'6.25');
+    assert(run(main('char c;\nscanf("%c ",&c);'),'A').result.hasWarnings);
+  });
+  await test('multi scanf rejects unsupported grammar and enforces bounds',()=>{
+    const code=(format,args)=>main('int a;\nscanf("'+format+'",'+args+');');
+    for(const format of ['%d\t', '%d\\t','%d　',' %d%d','%d,%d','%*d%d','%c%d','%d%c','%d%u']){
+      assert(run(code(format,format.split('%').length===3?'&a,&a':'&a'),'1\n2').result.hasWarnings);
+    }
+    for(const count of [16,17]){
+      const {result,log}=run(code('%d'.repeat(count),Array(count).fill('&a').join(',')),Array(count).fill('1').join('\n'));
+      assert.equal(result.hasWarnings,count>16);
+      assert.equal(log.events.filter(e=>e.kind==='scanf').length,count>16?0:16);
+    }
+    for(const spaces of [124,125]){
+      const {result}=run(code('%d'+' '.repeat(spaces)+'%d','&a,&a'),'1\n2');
+      assert.equal(result.hasWarnings,spaces>124);
+      if(spaces===124) assert.equal(new Map(result.variables).get('a'),'2');
+    }
+  });
+  await test('multi scanf preserves the last committed step on budget exhaustion',()=>{
+    const short=createEngine(__dirname,{limits:{steps:3}});
+    const code=main('int a=9,b=8;\nscanf("%d%d",&a,&b);');
+    const {result}=run(code,'2\n4','normal',{},short);
+    assert.equal(result.executionStop.stopKind,'recording-budget');
+    assert.equal(new Map(result.variables).get('a'),'2');
+    assert.equal(new Map(result.variables).get('b'),'8');
+    assert.equal(result.steps.filter(s=>s.scanfInput).length,1);
+  });
+  await test('array scanf commits one write per conversion and separate accumulation reads',()=>{
+    const data=[1,2,3,4,6];
+    for(let n=0;n<=data.length;n++){
+      const {result,log}=run(arrayInput,data.slice(0,n).join('\n'));
+      assert.equal(result.inputRequest?.target,n===5?undefined:'a['+n+']');
+      assert.deepEqual(list(result.arrays[0].values),data.map((v,i)=>i<n?v:null));
+      const events=log.events.flatMap(e=>e.accesses||[]);
+      assert.equal(events.length,2*n);
+      for(const [i,a] of events.entries()){
+        assert.equal(a.mode,i%2?'read':'write');
+        assert.equal(a.index,Math.floor(i/2));
+        assert.equal(a.value,data[a.index]);
+      }
+      const steps=list(result.steps.filter(s=>s.scanfInput));
+      assert.equal(steps.length,n);
+      for(const [i,s] of steps.entries()){
+        const v=s.arrayViews[0];
+        assert.deepEqual(list(v.values),data.map((x,k)=>k<=i?x:null));
+        assert.equal(v.accesses[0].previousInitialized,false);
+        assert.equal(v.accesses[0].mode,'write');
+        assert.equal(s.scanfInput.target,'a['+i+']');
+      }
+    }
+  });
+  await test('array scanf freezes addresses before input, preserves repeated cell history',()=>{
+    const wait=run(mixedInput,'1');
+    assert.equal(wait.result.inputRequest.target,'a[0]');
+    const repeat=main('int a[1];\nscanf("%d%d%d",&a[0],&a[0],&a[0]);');
+    const {result,log}=run(repeat,'4\n4\n-2');
+    const writes=log.events.filter(e=>e.kind==='scanf');
+    assert.equal(writes.length,3);
+    assert.equal(writes[1].delta,undefined);
+    assert.deepEqual(writes.map(e=>e.accesses[0].before.value),[undefined,4,4]);
+    assert.equal(result.arrays[0].values[0],-2);
+    const bad=run(repeat,'4\nbad');
+    assert(bad.result.hasWarnings);
+    assert.equal(bad.result.arrays[0].values[0],4);
+    assert.equal(bad.log.events.filter(e=>e.input).length,1);
+  });
+  await test('array scanf rejects bad destinations before any wait or write',()=>{
+    for(const arg of ['&a[-1]','&a[2]','&a[k]','&a[f]','&a[1/0]','&a[i++]','&a[i=0]','&a[a[0]]','&i[0]','&missing[0]','a','&a','&a[0]+1']){
+      const code=main('int i=0,k,a[2];\nfloat f=1;\nscanf("%d%d",&i,'+arg+');\nprintf("WRONG");');
+      for(const input of ['','1\n2']){
+        const {result,log}=run(code,input);
+        assert(result.hasWarnings,arg);
+        assert(!result.inputRequest);
+        assert.equal(new Map(result.variables).get('i'),'0');
+        assert.equal(result.output,'');
+        assert(!log.events.some(e=>e.input||e.request));
+      }
+    }
+    for(const fmt of ['%f','%lf','%c']){
+      const {result}=run(main('int a[1];\nscanf("'+fmt+'",&a[0]);'));
+      assert(result.hasWarnings && !result.inputRequest);
+    }
+  });
+  await test('array scanf rollback and TRACE target/access validation',()=>{
+    const code=main('int a[2];\nscanf("%d%d",&a[0],&a[1]);');
+    const short=createEngine(__dirname,{limits:{steps:2}});
+    const stopped=run(code,'7\n9','normal',{},short);
+    assert.equal(stopped.result.executionStop.stopKind,'recording-budget');
+    assert.deepEqual(list(stopped.result.arrays[0].values),[7,null]);
+    assert.equal(stopped.log.events.filter(e=>e.input).length,1);
+    const {log}=run(code,'7');
+    const json=JSON.stringify(log);
+    traceCore.parse(json);
+    for(const change of [
+      e=>{e.input.target='a[1]';},e=>{e.accesses[0].index=1;},e=>{e.accesses[0].mode='read';},
+      e=>{delete e.accesses;},e=>{e.accesses.push(e.accesses[0]);}
+    ]){
+      const doc=JSON.parse(json);
+      change(doc.events.find(e=>e.input));
+      assert.throws(()=>traceCore.parse(JSON.stringify(doc)),/Invalid TRACE/);
+    }
+    assert.throws(()=>traceCore.parse(json.replace('"target":"a[1]"','"target":"a[2]"')),/input request/);
+  });
+  await test('standalone postfix array updates record one read and one write at the same index',()=>{
+    const code=main('int i,a[3]={0};\nfor(i=0;i<5;i++){\nif(i<2){\na[0]++;\n}else if(i<4){\na[1]++;\n}else{\na[2]++;\n}\n}\na[(i-4)]--;\nprintf("%d %d %d",a[0],a[1],a[2]);');
+    const {result,log}=run(code);
+    assert.equal(result.output,'2 1 1');
+    const updates=log.events.filter(e=>e.kind==='array-write');
+    assert.deepEqual(updates.map(e=>e.writes[0].index),[0,0,1,1,2,1]);
+    for(const event of updates){
+      const [read,write]=event.accesses;
+      assert.equal(event.accesses.length,2);
+      assert.equal(event.writes.length,1);
+      assert.equal(read.mode,'read');
+      assert.equal(write.mode,'write');
+      assert.equal(read.index,write.index);
+      assert.equal(write.before.value,read.value);
+      assert.equal(write.value,read.value+(event===updates.at(-1)?-1:1));
+      const step=result.steps.find(s=>s.step===event.originalStep);
+      const change=step.arrayViews[0].accesses[0];
+      assert.equal(change.previousValue,read.value);
+      assert.equal(change.value,write.value);
+      assert.equal(step.lineNo,event.line);
+    }
+  });
+  await test('array postfix errors and recording stops leave the cell untouched',()=>{
+    for(const [decl,statement] of [
+      ['int a[1];','a[0]++;'],['int a[1]={0};','a[1]--;'],['int a[1]={0};','a[-1]++;'],
+      ['int a[1]={9007199254740991};','a[0]++;'],['int a[1]={-9007199254740991};','a[0]--;'],
+      ['int a[1]={0};','++a[0];'],['int a[1]={0};','a[i++]++;'],['int a[1]={0};','i=a[0]++;']
+    ]){
+      const {result,log}=run(main(decl+'\nint i=0;\n'+statement+'\nprintf("X");'));
+      assert(result.hasWarnings,statement);
+      assert.equal(result.output,'');
+      assert.equal(new Map(result.variables).get('i'),'0');
+      assert.equal(result.arrays[0].values[0],decl.includes('=')?Number(decl.match(/\{(-?\d+)\}/)[1]):null);
+      assert(!log.events.some(e=>e.kind==='array-write'));
+    }
+    const short=createEngine(__dirname,{limits:{steps:1}});
+    const {result,log}=run(main('int a[1]={4};\na[0]--;'),'','normal',{},short);
+    assert.equal(result.executionStop.stopKind,'recording-budget');
+    assert.equal(result.arrays[0].values[0],4);
+    assert(!log.events.some(e=>e.kind==='array-write'));
+  });
+  await test('float arrays round on storage, preserve the element type and record snapshots',()=>{
+    const code=main('float a[5]={0.1f,16777217,-.5F,-0.0},x=2;\nint i=1;\nfloat y=a[i-1];\ndouble z=a[2]*x;\na[i]=a[0]+0.2;\na[2]=16777217;\nprintf("%.2f %.1f %.1f %.1f %f",y,z,a[1],a[2],a[4]);');
+    const {result,log}=run(code);
+    assert(!result.hasWarnings,JSON.stringify(result.diagnostics));
+    assert.equal(result.output,'0.10 -1.0 0.3 16777216.0 0.000000');
+    assert.equal(result.arrays[0].type,'float');
+    assert.deepEqual(list(result.arrays[0].values),[Math.fround(.1),Math.fround(.3),16777216,-0,0]);
+    assert.equal(result.steps[0].arrayViews[0].values[1],16777216);
+    const writes=log.events.filter(e=>e.kind==='array-write');
+    assert.deepEqual(writes[0].accesses.map(a=>a.mode),['read','write']);
+    assert.equal(writes[0].writes[0].before.value,16777216);
+    assert.equal(writes[0].writes[0].after.value,Math.fround(.3));
+    assert.equal(writes[0].writes[0].type,'float');
+    assert(traceCore.parse(JSON.stringify(log)));
+    const bad=JSON.parse(JSON.stringify(log));
+    bad.events.find(e=>e.kind==='array-declare').writes.at(-1).type='int';
+    assert.throws(()=>traceCore.parse(JSON.stringify(bad)),/Invalid TRACE/);
+  });
+  await test('float array indexing with parallel int data and mixed arithmetic',()=>{
+    const {result,log}=run(main('float a[4]={1.5,4,2.5,1.5};\nint r[4]={1,4,3,1},i,j;\nfor(i=1;i<=4;i++){\nfor(j=0;j<4;j++){\nif(r[j]==i){\nprintf("%d %.1f ",j+1,a[j]);\n}\n}\n}'));
+    assert.equal(result.output,'1 1.5 4 1.5 3 2.5 2 4.0 ');
+    assert.deepEqual(log.events.flatMap(e=>e.accesses||[]).filter(a=>a.name==='a').map(a=>a.index),[0,3,2,1]);
+    const mixed=run(main('float a[2]={1.25,2.5};\nint b[2]={3,5};\nfloat sum=0;\nint i;\nfor(i=0;i<2;i++){\nsum=sum+b[i]*a[i];\n}\nprintf("%.2f %d",sum,10+(int)sum);'));
+    assert.equal(mixed.result.output,'16.25 26');
+    const zero=run(main('float a[100];\na[99]=-0.0f;\na[0]=a[99];\nprintf("%f",a[0]);'));
+    assert(Object.is(zero.result.arrays[0].values[0],-0));
+    assert(traceCore.parse(JSON.stringify(zero.log)));
+  });
+  await test('float array errors reject illegal destinations, invalid literals and out-of-range stores',()=>{
+    const big='9'.repeat(40)+'.0';
+    for(const statement of ['a[0]++;','a[0]--;','scanf("%d",&a[0]);','scanf("%f",&a[0]);',
+      'a[1]=2;','a[-1]=3;','a[0]='+big+';','a[0]=a[1];']){
+      const {result,log}=run(main('float a[1]={1.25};\n'+statement+'\nprintf("X");'),'8');
+      assert(result.hasWarnings&&!result.inputRequired,statement);
+      assert.equal(result.output,'');
+      assert.equal(result.arrays[0].values[0],1.25);
+      assert(!log.events.some(e=>e.kind==='array-write'||e.kind==='scanf'));
+    }
+    for(const decl of ['a[101]','a[0]','a[1]={1,2}','a[1]={1+2}','a[1]={'+big+'}','a[1]={1},b[1]={x}']){
+      const {result}=run(main('float '+decl+';'));
+      assert(result.hasWarnings,decl);
+      assert.equal(result.arrays.length,0);
+    }
+    const uninit=run(main('float a[1];\nprintf("%f",a[0]);'));
+    assert(uninit.result.hasWarnings);
+    assert.equal(uninit.result.arrays[0].initialized[0],false);
+    const short=createEngine(__dirname,{limits:{steps:1}});
+    const {result,log}=run(main('float a[1]={0.25};\na[0]=1.25;'),'','normal',{},short);
+    assert.equal(result.executionStop.stopKind,'recording-budget');
+    assert.equal(result.arrays[0].values[0],.25);
+    assert(!log.events.some(e=>e.kind==='array-write'));
+  });
+  await test('logical precedence, scalar truth, unary negation and value contexts',()=>{
+    const cases=[
+      ['1 || 0 && 0',1],['(1 || 0) && 0',0],['1 && 2+3*4==14',1],
+      ['!2==0 && !(1>2)',1],['0==2<3 || 0',0],['0!=2<3 && 1',1],
+      ['!0 + 3*(0 || -0.25f)',4],['!!2.0 && !-0.0',1],["'!' != 0 && !0",1],
+      ['0 && 9/0 || 2 && 3',1],['1 || (0 && 1/0) || 1/0',1],
+      ['(int)(0 || 2.5) + (0 && 1/0)',1]
+    ];
+    for(const [expression,expected] of cases){
+      const {result,log}=run(main('int n='+expression+';\nprintf("%d %d",n,'+expression+');'));
+      assert.equal(result.output,expected+' '+expected,expression+JSON.stringify(result.diagnostics));
+      assert.equal(log.execution.state,'completed');
+    }
+  });
+  await test('logical operands skip all runtime operations and observer entries',()=>{
+    const code='#include <math.h>\n'+main('int i=0,a[2]={3,4};\nint u;\nwhile(i<2 && a[i]>0){\ni++;\n}\nif(0 && u){\nprintf("X");\n}else if(a[0] || (int)sqrt(-1)){\nprintf("Y");\n}\nfor(i=0;i<2 && a[i];i++){\nprintf("%d",i);\n}');
+    const {result,log}=run(code);
+    assert.equal(result.output,'Y01',JSON.stringify(result.diagnostics));
+    const conditions=log.events.filter(e=>e.decision);
+    assert.deepEqual(conditions.map(e=>list(e.accesses||[]).map(a=>a.index)),[[0],[1],[],[],[0],[0],[1],[]]);
+    assert.deepEqual(conditions.flatMap(e=>e.decision.shortCircuit||[]),['&&','&&','||','&&']);
+    assert(!conditions.some(e=>e.decision.math || e.decision.cast));
+    assert.equal(result.steps.filter(s=>s.text.includes('短絡評価')).length,4);
+    assert(traceCore.parse(JSON.stringify(log)));
+    const bad=JSON.parse(JSON.stringify(log));
+    bad.events.find(e=>e.decision?.shortCircuit).decision.shortCircuit=['&'];
+    assert.throws(()=>traceCore.parse(JSON.stringify(bad)),/Invalid TRACE/);
+  });
+  await test('logical syntax is checked before evaluation and required right operands can fail',()=>{
+    for(const expr of ['0 && (2+)','1 || a[i++]','1 || x=1','0 && ++i','1 || 2 & 3','1 | 0','1 & & 1','0 && foo(1)','1 || ('+'!'.repeat(40)+'1)']){
+      const {result,log}=run(main('int i=9,a[1]={0};\nfor(i=0;'+expr+';i++){\nbreak;\n}'));
+      assert(result.hasWarnings,expr);
+      assert.equal(new Map(result.variables).get('i'),'9',expr);
+      assert(!log.events.some(e=>e.kind==='loop-condition'));
+    }
+    for(const expr of ['1 && 1/0','0 || a[1]','1 && u','0 || (1 && 2%0)']){
+      const {result,log}=run(main('int u,a[1]={1};\nif('+expr+'){\nprintf("X");\n}\nprintf("Y");'));
+      assert(result.hasWarnings,expr);
+      assert.equal(result.output,'');
+      assert.equal(log.execution.state,'error');
+      assert(!log.events.some(e=>e.kind==='branch-condition'));
+    }
+  });
+  await test('logical do-while input replay, range ends and input budget',()=>{
+    const code=main('int n,i,x,c[5]={0};\nscanf("%d",&n);\nfor(i=0;i<n;i++){\ndo{\nscanf("%d",&x);\n}while(x<0 || x>100);\nif(x<=20){\nc[0]++;\n}else if(x<=40){\nc[1]++;\n}else if(x<=60){\nc[2]++;\n}else if(x<=80){\nc[3]++;\n}else{\nc[4]++;\n}\n}\nprintf("%d%d%d%d%d",c[0],c[1],c[2],c[3],c[4]);');
+    const data=[10,-1,0,20,21,40,41,60,61,80,81,101,100];
+    for(let n=0;n<=data.length;n++){
+      const {result,log}=run(code,data.slice(0,n).join('\n'));
+      assert.equal(log.events.filter(e=>e.kind==='scanf').length,n);
+      assert.equal(log.events.filter(e=>e.kind==='array-write').length,data.slice(1,n).filter(x=>x>=0&&x<=100).length);
+      if(n<data.length) assert.equal(result.inputRequest.ordinal,n+1);
+      else assert.equal(result.output,'22222');
+    }
+    const tooLong=run(code,'1\n'+'0'.repeat(60000));
+    assert.equal(tooLong.result.executionStop.resource,'inputCharacters');
+    assert(!tooLong.result.inputRequest);
+  });
+  await test('for condition reads the current array bound including the last NO',()=>{
+    const {result,log}=run(main('int i,j,a[3]={1,0,2};\nfor(i=0;i<3;i++){\nfor(j=0;j<a[i];j++){\nprintf("◆");\n}\nprintf("\\n");\n}'));
+    assert.equal(result.output,'◆\n\n◆◆\n');
+    assert(!result.hasWarnings);
+    const checks=log.events.filter(e=>e.kind==='loop-condition'&&e.accesses);
+    assert.deepEqual(checks.map(e=>e.decision.result),[true,false,false,true,true,false]);
+    assert.deepEqual(checks.map(e=>e.accesses[0].index),[0,0,1,2,2,2]);
+    for(const e of checks){
+      assert.equal(e.accesses.length,1);
+      assert.equal(e.accesses[0].mode,'read');
+      assert(!e.writes);
+      const step=result.steps.find(s=>s.step===e.originalStep);
+      const reads=step.arrayViews[0].accesses;
+      assert.equal(reads.length,1);
+      assert.equal(reads[0].value,e.accesses[0].value);
+      assert.equal(step.loopDecision.result,e.decision.result);
+    }
+  });
+  await test('for reads updated bounds and expression indices without spurious writes',()=>{
+    const {result,log}=run(main('int i,k=0,a[2]={0,4};\nfor(i=0;i<a[k+1];i++){\na[1]=1;\n}\nprintf("%d",i);'));
+    assert.equal(result.output,'1');
+    assert.deepEqual(log.events.flatMap(e=>e.accesses||[]).map(a=>[a.mode,a.index,a.value]),
+      [['read',1,4],['write',1,1],['read',1,1]]);
+  });
+  await test('for invalid array conditions stop without synthetic NO',()=>{
+    for(const expr of ['a[0]','a[-1]','a[1]','a[k]','a[1/0]']){
+      const {result,log}=run(main('int i,k,a[1];\nfor(i=0;i<'+expr+';i++){\nprintf("X");\n}\nprintf("Y");'));
+      assert.equal(result.executionStop.stopKind,'runtime-error');
+      assert.equal(result.output,'');
+      assert(result.hasWarnings);
+      assert.equal(log.execution.state,'error');
+      assert(!log.events.some(e=>e.kind==='loop-condition'));
+      assert(!result.steps.some(s=>s.loopDecision));
+    }
+  });
+  await test('for array bound retains the iteration limit',()=>{
+    for(const n of [500,501]){
+      const {result,log}=run(main('int i,a[1]={'+n+'};\nfor(i=0;i<a[0];i++){\n}\nprintf("%d",i);'));
+      assert.equal(result.hasWarnings,n>500);
+      assert.equal(result.output,n===500?'500':'');
+      assert.equal(log.events.filter(e=>e.kind==='loop-condition').length,501);
+    }
+  });
   await test('mixed normal loops, arrays and innermost break',()=>{
     const code=main('int i=0,j=0,a[2]={5,9},s=0;\nif(1){\ndo{\nfor(j=0;j<2;j++){\ns=s+a[(int)(0.5+j)];\nbreak;\n}\nwhile(j<1){\nj++;\n}\ni++;\n}while(i<2);\n}\nprintf("%d",s);');
     const {result,log}=run(code);

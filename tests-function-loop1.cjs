@@ -63,6 +63,41 @@ function expectStatus(product,state,code){
   if(code) assert.equal(product.diagnostics[0]?.code,code);
 }
 const scoped=(step,name)=>step.scopesAtStep.find(s=>s.scopeId===step.scopeId)?.variables.find(v=>v.name===name)?.value;
+test('callee output, return and caller stdout stay in order',()=>{
+  const code=program('while(n>2){n--;} if(n==1){return n;} printf("[%2d]",n); return n;',[4,1,0]);
+  const {product,record}=run(code);
+  expectStatus(product,'completed');
+  assert.equal(product.output,'[ 2]2\n1\n[ 0]0\n');
+  assert.deepEqual(record.events.filter(e=>e.kind==='printf').map(e=>[e.scopeId,e.stdout]),
+    [['visit#1','[ 2]'],['main','2\n'],['main','1\n'],['visit#3','[ 0]'],['main','0\n']]);
+});
+test('callee input replay preserves a single output prefix',()=>{
+  const code=program('printf("%d:",n); scanf("%d",&n); printf("%d=",n); return n;');
+  for(const input of ['','7']){
+    const {product,record}=run(code,undefined,engine,input);
+    expectStatus(product,input?'completed':'waiting-input');
+    assert.equal(product.output,input?'1:7=7\n':'1:');
+    assert.equal(record.events.filter(e=>e.kind==='printf').map(e=>e.stdout).join(''),product.output);
+  }
+});
+test('callee formats are checked before execution, types before emission',()=>{
+  for(const [spec,reason] of [['%q','PRINTF_FORMAT'],['%f','PRINTF_VALUE'],['%d%d','PRINTF_FORMAT']]){
+    const {product,record}=run(program('printf("start"); printf("'+spec+'",n); return n;'));
+    expectStatus(product,'error',reason);
+    assert.equal(product.output,reason==='PRINTF_VALUE'?'start':'');
+    if(reason==='PRINTF_FORMAT')assert.equal(record.events.length,0);
+    assert(!record.events.some(e=>e.kind==='return-assign'));
+  }
+});
+test('callee shares output budget with caller and never commits a partial print',()=>{
+  const code=program('double t=1.25; printf("%5.2f",t); return n;',[1],'int answer=77; printf("X");');
+  for(const [limit,out] of [[5,'X'],[6,'X 1.25'],[8,'X 1.251\n']]){
+    const {product,record}=run(code,undefined,makeEngine(__dirname,{engineLimits:{outputCharacters:limit}}));
+    expectStatus(product,limit===8?'completed':'safety-stop',limit===8?null:'OUTPUT_LIMIT');
+    assert.equal(product.output,out);
+    assert.equal(record.events.filter(e=>e.kind==='printf').map(e=>e.stdout).join(''),out);
+  }
+});
 test('P100原文 / 2フレームと全反復',()=>{
   assert.equal(routing.classify(p100).route,'CONFIRM');
   const {product,record}=run(p100);
@@ -185,7 +220,7 @@ for(const [name,body,code] of [
   });
 }
 for(const [name,body] of [
-  ['while','while(n){n--;} return n;'],
+  ['whileの波括弧不足','while(n)n--; return n;'],
   ['入れ子for',countLoop('i++','i<n','for(i=0;i<n;i++){}')],
   ['本体break',countLoop('i++','i<n','break;')],
   ['本体continue',countLoop('i++','i<n','continue;')],
@@ -237,6 +272,76 @@ for(const [name,args,condition,count,completed] of [
     return {status:product.status,iterations:updates.length,coverage:record.coverage};
   });
 }
+test('while updates private parameters, repeated calls and final NO',()=>{
+  const code=[
+    'int reduce(int x,int y);','int main(void){','int x=42,y=56,r=77;',
+    'r=reduce(x,y);','printf("%d %d %d ",x,y,r);',
+    'r=reduce(y,y);','printf("%d %d %d",x,y,r);','return 0;','}',
+    'int reduce(int x,int y){','while(x!=y){','if(x>y){','x-=y;','}else{','y=y-x;','}','}','return x;','}'
+  ].join('\n');
+  assert.equal(routing.classify(code).route,'CONFIRM');
+  const {product,record}=run(code);
+  expectStatus(product,'completed');
+  assert.equal(product.output,'42 56 14 42 56 56');
+  assert.deepEqual(product,engine.disabled({code}));
+  for(const step of product.steps.filter(s=>s.loop)){
+    const caller=step.scopesAtStep[0];
+    assert.equal(caller.scopeId,'main');
+    assert.deepEqual(caller.variables.slice(0,2).map(v=>v.value),[42,56]);
+  }
+  const visits=record.events.filter(e=>e.kind==='loop-enter');
+  assert.equal(visits.length,2);
+  assert.notEqual(visits[0].loop.visitId,visits[1].loop.visitId);
+  const conditions=record.events.filter(e=>e.kind==='loop-condition');
+  assert.deepEqual(conditions.map(e=>e.decision.result),[true,true,true,false,false]);
+  assert.deepEqual(conditions.map(e=>e.scopeId),['reduce#1','reduce#1','reduce#1','reduce#1','reduce#2']);
+  const mutations=record.events.filter(e=>e.kind==='assign'||e.kind==='update');
+  assert.deepEqual(mutations.map(e=>e.writes[0].id),['reduce#1:y','reduce#1:x','reduce#1:x']);
+  assert.deepEqual(mutations.map(e=>e.writes[0].after.value),[14,28,14]);
+  assert.deepEqual(record.events.filter(e=>e.kind==='return-assign').map(e=>e.writes[0].after.value),[14,56]);
+  assert.deepEqual(api.projectTrace(record,{table:'calls',columns:[]}).data.rows.map(row=>row.status),['resumed','resumed']);
+  return {stdout:product.output};
+});
+test('while early return exits before next condition and needs a zero-trip fallback',()=>{
+  const body='while(n>0){n--; if(n==2){return n+10;}} return n;';
+  const {product,record}=run(program(body,[4,0]));
+  expectStatus(product,'completed');
+  assert.equal(product.output,'12\n0\n');
+  assert.deepEqual(record.events.filter(e=>e.kind==='loop-exit').map(e=>e.reason),['return','condition-false']);
+  const rows=api.projectTrace(record,{table:'loops',columns:['visit#1:n']}).data.rows;
+  assert.deepEqual(rows.map(row=>row.end),['body-end','return','condition-false']);
+  assert.equal(rows[1].bodyAfter['visit#1:n'].value,2);
+  const missing=run(program('while(n){return n;}'));
+  expectStatus(missing.product,'error','MISSING_RETURN');
+  assert(!missing.record.events.length);
+});
+test('while keeps caller target unchanged on a reached expression error',()=>{
+  const {product,record}=run(program('while(n>0){n--; n=8/n;} return n;'));
+  expectStatus(product,'error','EXPRESSION_VALUE');
+  assert.equal(value(product,'answer'),77);
+  assert.equal(scoped(product.steps.at(-1),'n'),0);
+  assert(!record.events.some(e=>['loop-exit','return','return-assign'].includes(e.kind)));
+});
+test('while limits are cumulative across calls, cutoff never commits an extra write',()=>{
+  for(const last of [250,251]){
+    const {product,record}=run(program('while(n>0){n--;} return n;',[250,last]));
+    expectStatus(product,last===250?'completed':'safety-stop',last===250?null:'FOR_ITERATION_LIMIT');
+    assert.equal(product.steps.filter(s=>s.functionEvent==='update').length,500);
+    assert.equal(record.execution.status,product.status);
+    assert.equal(product.output,last===250?'0\n0\n':'0\n');
+  }
+  const code=program('while(n>0){n--;} return n;',[2]);
+  const full=run(code);
+  const first=full.product.steps.find(s=>s.functionEvent==='update').step;
+  const limited=run(code,undefined,makeEngine(__dirname,{engineLimits:{steps:first}}));
+  expectStatus(limited.product,'safety-stop','RECORD_LIMIT');
+  assert.equal(scoped(limited.product.steps.at(-1),'n'),2);
+  assert.equal(value(limited.product,'answer'),77);
+  assert(!limited.record.events.some(e=>e.kind==='update'));
+  const cut=run(code,{events:first-1});
+  assert.equal(cut.record.coverage.reason,'event-cap');
+  assert.deepEqual(cut.product,full.product);
+});
 test('RUN動的tick上限を越える前に停止',()=>{
   const {product,record}=run(program(countLoop(),[10]),undefined,makeEngine(__dirname,{tickLimit:11}));
   expectStatus(product,'safety-stop','EXECUTION_LIMIT');

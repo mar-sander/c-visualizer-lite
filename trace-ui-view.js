@@ -68,7 +68,7 @@ const TraceTableView = (() => {
     if(!row.condition) return '本体未実行';
     if(row.next==='limit') return '上限で停止・本体未実行';
     if(row.end==='break') return 'break';
-    if(row.end==='program-ended' || row.returnObserved) return 'return で終了';
+    if(row.end==='program-ended' || row.end==='return' || row.returnObserved) return 'return で終了';
     if(row.bodyEndSeq!==null) return '';
     return row.end==='incomplete' ? (row.iteration ? '本体終了は未収録' : '本体未収録') : '本体の途中で停止';
   }

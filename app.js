@@ -881,7 +881,7 @@ function historyVariablePairs(result){
     ...(Array.isArray(result?.variables) ? result.variables : []),
     ...(result?.arrays || []).map(array => [
       `${array.name} (${array.type}[${array.length}])`,
-      `[${array.values.map((value, index) => array.initialized[index] ? String(value) : '—').join(', ')}]`
+      `[${array.values.map((value, index) => array.initialized[index] ? displayScalarValue(value, array.type) : '—').join(', ')}]`
     ])
   ];
 }
@@ -1341,9 +1341,9 @@ function renderLiteArray(array, showAccess = false){
   for(const variableAccess of accesses.filter(access => access.indexKind === 'variable' || access.indexKind === 'expression')){
     if(!Number.isInteger(variableAccess.resolvedIndex)) continue;
     card.append(element('div', 'lite-array-resolution',
-      `${variableAccess.role ? variableAccess.role + '：' : ''}${array.name}[${variableAccess.sourceIndex}] → ${array.name}[${variableAccess.resolvedIndex}]${variableAccess.role ? `（${variableAccess.value}）` : ''}`));
+      `${variableAccess.role ? variableAccess.role + '：' : ''}${array.name}[${variableAccess.sourceIndex}] → ${array.name}[${variableAccess.resolvedIndex}]${variableAccess.role ? `（${displayScalarValue(variableAccess.value, array.type)}）` : ''}`));
     if(variableAccess.indexKind === 'expression'){
-      card.append(element('div', 'lite-array-resolution', `添字式：${variableAccess.sourceIndex} = ${variableAccess.resolvedIndex} · ${variableAccess.mode === 'write' ? '代入値' : '読出値'}：${variableAccess.initialized ? variableAccess.value : '未初期化'}`));
+      card.append(element('div', 'lite-array-resolution', `添字式：${variableAccess.sourceIndex} = ${variableAccess.resolvedIndex} · ${variableAccess.mode === 'write' ? '代入値' : '読出値'}：${variableAccess.initialized ? displayScalarValue(variableAccess.value, array.type) : '未初期化'}`));
     }
   }
   const scroll = element('div', 'lite-array-scroll');
@@ -1352,7 +1352,7 @@ function renderLiteArray(array, showAccess = false){
   scroll.setAttribute('aria-label', `配列 ${array.name} の要素一覧（横スクロール）`);
   const row = element('div', 'lite-array-row');
   array.values.forEach((value, index) => {
-    const display = array.initialized[index] ? String(value) : '—';
+    const display = array.initialized[index] ? displayScalarValue(value, array.type) : '—';
     const cellAccesses = accesses.filter(item => item.index === index);
     const access = cellAccesses.find(item => item.mode === 'write') || cellAccesses[0];
     const label = cellAccesses.map(item => item.role || (item.mode === 'read' ? '参照' : '代入')).join('／');
@@ -1366,7 +1366,7 @@ function renderLiteArray(array, showAccess = false){
     cell.append(element('span', 'lite-array-value', display),
       element('span', 'lite-array-index', `[${index}]`));
     if(access?.mode === 'write' && Object.prototype.hasOwnProperty.call(access, 'previousValue')){
-      const before = access.previousInitialized ? String(access.previousValue) : '—';
+      const before = access.previousInitialized ? displayScalarValue(access.previousValue, array.type) : '—';
       cell.append(element('small', 'lite-array-history', `${before} → ${display}`));
     }
     row.append(cell);
@@ -1899,13 +1899,17 @@ function renderStep(){
         ? describeScanfPurpose(step.scanfInput)
       : decodeStepExplanation(step))
   );
-  if(step.branchDecision?.castConversions?.length || step.branchDecision?.mathCalls?.length)
+  if(step.branchDecision?.shortCircuit?.length || step.branchDecision?.castConversions?.length || step.branchDecision?.mathCalls?.length)
     explanation.append(element('p', '', describeExpressionDetails(step.branchDecision)));
   appendRecordedPrintfOutput(explanation, step);
   if(step.arrayLoopContext?.length){
     const indexNames = new Set((step.arrayViews || []).flatMap(view => view.accesses || [])
       .map(access => access.indexVariable).filter(Boolean));
-    const values = step.variablesAtStep.filter(([name]) => indexNames.has(name))
+    // scanf resolves all addresses before the first conversion can change an index.
+    const values = step.scanfInput
+      ? step.arrayViews.flatMap(view => view.accesses.filter(a => a.indexVariable)
+          .map(a => '入力先の決定時 ' + a.indexVariable + ' = ' + a.resolvedIndex))
+      : step.variablesAtStep.filter(([name]) => indexNames.has(name))
       .map(([name, value]) => `${name} = ${value}`);
     explanation.append(element('p', 'array-loop-context',
       step.arrayLoopContext.map(item => `${item.label}：${item.state}`).join(' ／ ') +
@@ -1956,7 +1960,7 @@ function renderStep(){
   $('step-slider').value = String(activeStep + 1);
   $('step-slider').setAttribute('aria-valuetext', `STEP ${activeStep + 1} / ${currentSteps.length}`);
   outputCard.hidden = false;
-  const segments = currentSteps.some(item => item.scanfInput)
+  const segments = currentSteps.some(item => item.scanfInput || item.omittedInputs)
     ? buildResultSegments({steps:currentSteps.slice(0, activeStep + 1), output:step.outputAtStep}) : null;
   setOutput(step.outputAtStep, segments);
   if(segments) renderExecutionOutput($('summary-output'), step.outputAtStep, segments);
@@ -1977,7 +1981,7 @@ function buildResultTranscript(result){
     afterInput = false;
   }
 
-  for(const step of result.steps){
+  for(const step of inputDisplaySteps(result.steps)){
     if(step.stepKind === 'safety-stop') continue;
     // 省略STEPも、省略区間末尾に到達した時点のsnapshotから出力を取り込みます。
     const output = step.outputAtStep;
@@ -2016,7 +2020,7 @@ function buildResultSegments(result){
     if(finishInput() && text.startsWith('\n')) text = text.slice(1);
     append('output', key, text);
   }
-  result.steps.forEach((step, index) => {
+  inputDisplaySteps(result.steps).forEach((step, index) => {
     if(step.stepKind === 'safety-stop') return; // Reserved marker has no duplicated output/snapshot.
     const key = index + ':' + step.lineNo;
     appendOutput(step.outputAtStep.slice(previousOutput.length), key);
@@ -2676,7 +2680,7 @@ function describeFunctionLoopStep(step, previous){
     case 'loop-enter': return step.loop.kind==='do-while' ? 'doブロックに入ります。条件は本体の後で判定します。'
       : step.loop.kind==='while' ? 'while文に入り、条件を判定します。' : 'for文に入り、初期化へ進みます。';
     case 'body-enter': return `${iteration}回目の本体を実行します。`;
-    case 'body-end': return '本体の実行が完了したので、後判定へ進みます。';
+    case 'body-end': return step.loop.kind==='while' ? '本体の実行が完了したので、次の反復の前に条件を判定します。' : '本体の実行が完了したので、後判定へ進みます。';
     case 'for-init': return `初期化　${step.target} に ${after} を格納します。`;
     case 'loop-condition': {
       const d=step.loopDecision,c=d.comparison;
@@ -2876,7 +2880,7 @@ const executeNormalCode = function(action, attempt){
       }else showAnalysisPending();
     };
     const isSameInput = () => isFunctionAssistAttemptCurrent(attempt) && editor.getValue() === code && scanfInput.value === input;
-    const consumedInput = result?.steps.some(step => step.scanfInput);
+    const consumedInput = result?.steps.some(step => step.scanfInput || step.omittedInputs);
     const executionSegments = result?.inputRequired || consumedInput ? display?.segments : null;
     if(result?.inputRequired && !result.hasWarnings){
       currentSteps = [];

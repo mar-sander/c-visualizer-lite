@@ -272,15 +272,15 @@ const FunctionExecutionCore = (() => {
         else if(node.kind==='update') writeLoopScalar(frame,node,'update');
         else if(node.kind==='for' || node.kind==='do-while' || node.kind==='while') control=runLoop(node,frame,bodies);
         else if(node.kind==='scanf') control=readInput(node,frame);
-        else if(node.kind==='printf') print(node);
+        else if(node.kind==='printf') print(node,frame);
         else if(node.kind==='call') control=call(node,bodies);
         else if(node.kind==='break' || node.kind==='return') return {kind:node.kind,node};
         if(control) return control;
       }
       return null;
     }
-    function print(statement){
-      const args = evaluatePrintfArguments(statement.parsedFormat,statement.args,main.state);
+    function print(statement,frame){
+      const args = evaluatePrintfArguments(statement.parsedFormat,statement.args,frame.state);
       if(!args.ok) fault('PRINTF_VALUE',args.error,statement);
       const formatted = formatPrintfString(statement.parsedFormat,args.values);
       if(output.length+formatted.text.length > limits.outputCharacters) fault('OUTPUT_LIMIT','共通出力が開発用の文字数上限を超えます。',statement,'runtime',true);
@@ -290,18 +290,20 @@ const FunctionExecutionCore = (() => {
         {stdout:formatted.text});
     }
     function readInput(statement, frame){
-      const {name,specifier,targetType}=statement;
-      if(!hasOwnSymbol(frame.state.variables,name)) fault('SCANF_TARGET','scanfの変数が宣言されていません。',statement);
-      if(executionScalarType(frame.state,name)!==targetType) fault('SCANF_TYPE',`${specifier} で入力できるのは${targetType}型の変数だけです。`,statement);
-      const consumed=consumeScanfInput(inputLines,inputIndex,statement,statement.lineNo,successfulScanfCount+1);
-      if(consumed.request){
-        emit('input-wait',statement,{inputRequest:{...consumed.request}},{frame});
-        inputRequest=consumed.request;
-        return {kind:'waiting-input'};
+      const invalid = validateScanfTargets(frame.state,statement.targets);
+      if(invalid) fault(invalid.code,invalid.message,statement);
+      for(const target of statement.targets){
+        const {name,specifier,targetType} = target;
+        const consumed = consumeScanfInput(inputLines,inputIndex,target,statement.lineNo,successfulScanfCount+1);
+        if(consumed.request){
+          emit('input-wait',statement,{inputRequest:{...consumed.request}},{frame});
+          inputRequest=consumed.request;
+          return {kind:'waiting-input'};
+        }
+        if(consumed.error) fault(consumed.rangeError?'SCANF_VALUE':specifier==='%d'?'SCANF_INTEGER':'SCANF_VALUE',consumed.error,statement);
+        emit('scanf',statement,{target:name,scanfInput:consumed.input,controlledInput:statement.controlled},
+          {frame,write:{name,type:targetType,value:consumed.value},nextInputIndex:consumed.nextIndex});
       }
-      if(consumed.error) fault(consumed.rangeError?'SCANF_VALUE':specifier==='%d'?'SCANF_INTEGER':'SCANF_VALUE',consumed.error,statement);
-      emit('scanf',statement,{target:name,scanfInput:consumed.input,controlledInput:statement.controlled},
-        {frame,write:{name,type:targetType,value:consumed.value},nextInputIndex:consumed.nextIndex});
       return null;
     }
     // Split statements only inside the catalog's contentRange. This does not
@@ -450,9 +452,10 @@ const FunctionExecutionCore = (() => {
           node.kind='return';node.expr=match[1].trim();checkExpression(node.expr,node);
           if(fn.name === 'main' && !/^0$/.test(node.expr)) fault('MAIN_RETURN','mainは従来のreturn 0;だけを扱います。',node,'validation');
         }else if(isScanfStatementCandidate(codeOutsideStringAndLineComment(text))){
-          const input=parseScanfStatement(text);
-          if(!input) fault('SCANF_FORMAT','対応する書式と1つのスカラー変数を指定してください。',node,'validation');
-          Object.assign(node,input,{kind:'scanf',controlled:depth>0});checkedName(node.name,node);
+          const targets = parseScanfStatement(text);
+          if(!targets) fault('SCANF_FORMAT',SCANF_FORMAT_HINT,node,'validation');
+          for(const target of targets) checkedName(target.name,node);
+          Object.assign(node,{kind:'scanf',targets,controlled:depth>0});
         }else if(/^break\s*;$/.test(text)){
           if(!inLoop) fault('BREAK_CONTEXT','breakはループの本体内で使ってください。',node,'validation');
           node.kind='break';
@@ -460,11 +463,14 @@ const FunctionExecutionCore = (() => {
           const update=parseVariableUpdate(text,true);
           Object.assign(node,{kind:'update',name:update.name,update});
           checkedName(node.name,node);
-        }else if(fn.name === 'main' && matchSimplePrintfStatement(text)){
+        }else if((fn.name === 'main' || depth===0) && matchSimplePrintfStatement(text)){
           const match=matchSimplePrintfStatement(text);node.kind='printf';
           if(match[1].includes('%%')) fault('PRINTF_FORMAT','printfの%%は現在未対応です。',node,'validation');
           node.parsedFormat=parsePrintfFormat(match[1]);if(!node.parsedFormat.ok) fault('PRINTF_FORMAT',node.parsedFormat.error,node,'validation');
-          node.args=match[2] ? splitArgs(match[2]) : [];for(const expr of node.args) checkExpression(expr,node);
+          node.args=match[2] ? splitArgs(match[2]) : [];
+          if(fn.name!=='main' && node.args.length!==node.parsedFormat.specifiers.length)
+            fault('PRINTF_FORMAT','printfの書式指定子と引数の数が一致しません。',node,'validation');
+          for(const expr of node.args) checkExpression(expr,node);
         }else{
           const match=text.match(/^([A-Za-z_]\w*)\s*=\s*([\s\S]+);$/);
           if(!match) fault('UNSUPPORTED_STATEMENT','この本文はL-FUNC3の直線的な宣言・代入・return対応範囲外です。',node,'validation');

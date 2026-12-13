@@ -162,8 +162,8 @@ async function main(){
     await verify('FUNCTION ASSIST / numeric output after a subfunction call', {
       code:program('  printf("%d\\n", n);', true), assist:true, prints:[literals[1]]
     });
-    await test('printf in subfunction remains unsupported', async () => {
-      const code = program('', true).replace('return 50;', 'printf("50\\n"); return 50;');
+    await test('nested printf in subfunction remains unsupported', async () => {
+      const code = program('', true).replace('return 50;', 'if(1){printf("50\\n");} return 50;');
       const rejected = await runRejected(page, code);
       if(reference) assert.deepEqual(rejected, await runRejected(reference, code));
       assert.equal(rejected.route, 'DIAGNOSTIC');

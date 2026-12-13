@@ -5,7 +5,32 @@ const context=vm.createContext({document:{getElementById:id=>elements.get(id)||n
 for(const file of ['safe-math-builtins.js','script.js','function-preflight.js','function-assist-routing.js'])vm.runInContext(fs.readFileSync(path.join(source,file),'utf8'),context,{filename:file,timeout:10000});
 const router=vm.runInContext('FunctionAssistRouting',context),api=vm.runInContext('FunctionPreflight',context),audit={corpus:{blocked:JSON.parse(fs.readFileSync(path.join(root,'tests-function-assist-routing-cases.json'),'utf8'))}};
 const rows=[];function record(name,fn){try{const value=fn();rows.push({name,pass:true,...value});}catch(e){rows.push({name,pass:false,error:String(e.stack||e)});}}
-for(const t of audit.corpus.blocked)record(t.name,()=>{const r=router.classify(t.code),typedZero=t.name==='L-BUG3 RESULT hint metadata main外のreturnは数えない',unsupportedFunction=r.catalog.functions.some(f=>f.name!=='main')&&!typedZero;assert.equal(r.route,typedZero?'CONFIRM':unsupportedFunction?'DIAGNOSTIC':'NORMAL',JSON.stringify(r));assert.equal(r.priority,typedZero?'P2':unsupportedFunction?'P1':'P4');return {priority:r.priority,evidence:r.evidence};});
+// A supported definition can require confirmation even when main never calls it.
+const unusedDefinitions=new Map([
+  ['mainより前のユーザー定義関数を実行しない',{lines:[10,11],output:'MAIN\n',variables:[]}],
+  ['mainより後のユーザー定義関数を実行しない',{lines:[4,5],output:'MAIN\n',variables:[]}],
+  ['L-BUG3 前後の別関数を実行しない',{lines:[8,9],output:'5',variables:[['n',5]]}]
+]);
+const engine=require('./function-trace-tests/engine.cjs').createEngine(root);
+for(const t of audit.corpus.blocked)record(t.name,()=>{
+  const r=router.classify(t.code),unused=unusedDefinitions.get(t.name);
+  const confirm=unused || t.name==='L-BUG3 RESULT hint metadata main外のreturnは数えない';
+  const hasSubfunction=r.catalog.functions.some(f=>f.name!=='main');
+  assert.equal(r.route,confirm?'CONFIRM':hasSubfunction?'DIAGNOSTIC':'NORMAL',JSON.stringify(r));
+  assert.equal(r.priority,confirm?'P2':hasSubfunction?'P1':'P4');
+  if(unused){
+    assert.equal(r.catalog.calls.length,0);
+    const {product,record:trace}=engine.function({code:t.code,input:t.input});
+    assert.equal(product.status,'completed');
+    assert.equal(product.metrics.calls,0);
+    assert.equal(product.output,unused.output);
+    assert.deepEqual(Array.from(product.variables,v=>[v.name,v.value]),unused.variables);
+    assert.deepEqual(Array.from(product.steps,s=>s.lineNo),unused.lines);
+    assert.deepEqual(Array.from(trace.events,e=>e.line),unused.lines);
+    assert(trace.events.every(e=>e.scopeId==='main'));
+  }
+  return {priority:r.priority,evidence:r.evidence};
+});
 const normal='int main(void){\nint x=1;\nprintf("%d",x);\nreturn 0;\n}';
 const sum=require('./tests-function-execution-core.js').examples.textbook;
 for(const [name,code,route,priority]of [

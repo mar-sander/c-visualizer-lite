@@ -814,10 +814,10 @@
         expect:{ variables:['value = 1'], warningMin:1, hintsInclude:['%f で入力できるのはfloat型'], executedExcludes:['printf("WRONG'], scanfInputValue:'10' }
       },
       {
-        name:'scanf・複数変数は未対応で停止',
+        name:'scanf・同じ文の2個目で待機し、先の代入を保持',
         code:`#include <stdio.h>\n\nint main(void){\n    int a = 1;\n    int b = 2;\n    scanf("%d %d", &a, &b);\n    printf("WRONG\\n");\n    return 0;\n}`,
         input:'10',
-        expect:{ variables:['a = 1', 'b = 2'], warningMin:1, hintsInclude:['このscanf形式は未対応'], executedExcludes:['printf("WRONG'] }
+        expect:{ variables:['a = 10', 'b = 2'], warningMax:0, waiting:{specifier:'%d', target:'b', expectedType:'int', ordinal:2}, executedExcludes:['printf("WRONG'] }
       },
       {
         name:'scanf・アドレス演算子なしは未対応で停止',
@@ -3160,17 +3160,17 @@
       {
         name:'Stage1A char配列を拒否',
         code:makeMainCode(`    char a[5];\n    return 0;`),
-        expect:{ arrayCount:0, warningMin:1, hintsInclude:['1次元int配列だけ'] }
+        expect:{ arrayCount:0, warningMin:1, hintsInclude:['1次元int・float配列だけ'] }
       },
       {
-        name:'Stage1A float配列を拒否',
+        name:'float配列の未初期化要素',
         code:makeMainCode(`    float a[5];\n    return 0;`),
-        expect:{ arrayCount:0, warningMin:1, hintsInclude:['1次元int配列だけ'] }
+        expect:{ arrayCount:1, warningMax:0, arrays:[{name:'a', values:['—','—','—','—','—']}] }
       },
       {
         name:'Stage1A double配列を拒否',
         code:makeMainCode(`    double a[5];\n    return 0;`),
-        expect:{ arrayCount:0, warningMin:1, hintsInclude:['1次元int配列だけ'] }
+        expect:{ arrayCount:0, warningMin:1, hintsInclude:['1次元int・float配列だけ'] }
       },
       {
         name:'Stage1A 未実行if内の配列宣言を構造拒否',
@@ -3203,9 +3203,9 @@
         expect:{ arrays:[{ name:'a', values:['10', '20'] }], output:'10', warningMax:0 }
       },
       {
-        name:'Stage1A 配列要素postfix更新は未対応',
+        name:'配列の固定添字で後置++',
         code:makeMainCode(`    int a[2] = {10, 20};\n    a[0]++;\n    return 0;`),
-        expect:{ arrays:[{ name:'a', values:['10', '20'] }], warningMin:1, hintsInclude:['配列要素の更新演算'] }
+        expect:{ arrays:[{ name:'a', values:['11', '20'] }], warningMax:0, stepArrays:[{name:'a',activeIndex:'[0]',accessLabel:'代入'}] }
       },
       {
         name:'Stage1A 配列要素compound更新は未対応',
@@ -3349,10 +3349,10 @@
         expect:{ output:'5', variables:['i = 1'], warningMax:0, stepArrays:[{ name:'a', activeIndex:'[0]', accessLabel:'参照', sourceIndex:'0', resolvedIndex:0 }] }
       },
       {
-        name:'Stage1B array scanfはunsupported維持',
+        name:'scanfで固定添字の要素へ入力',
         code:makeMainCode(`    int a[1];\n    scanf("%d", &a[0]);\n    return 0;`),
         input:'9',
-        expect:{ arrays:[{ name:'a', values:['—'] }], warningMin:1, hintsInclude:['安全なint算術式'] }
+        expect:{ arrays:[{ name:'a', values:['9'] }], warningMax:0, stepArrays:[{name:'a',activeIndex:'[0]',accessLabel:'代入'}] }
       }
     ];
 
@@ -3411,9 +3411,9 @@
         expect:{ variables:['x = 2'], warningMax:0, stepArrays:[{ name:'a', resolvedIndex:1, resolutionIncludes:'a[i + 1]→a[1]' }] }
       },
       {
-        name:'Stage2A variable index element updateはunsupported維持',
+        name:'配列の変数添字で後置++',
         code:makeMainCode(`    int a[1] = {1};\n    int i = 0;\n    a[i]++;\n    return 0;`),
-        expect:{ arrays:[{ name:'a', values:['1'] }], warningMin:1, hintsInclude:['配列要素の更新演算'] }
+        expect:{ arrays:[{ name:'a', values:['2'] }], warningMax:0, stepArrays:[{name:'a',activeIndex:'[0]',accessLabel:'代入'}] }
       },
       {
         name:'L-ARRAY4 対応へ移行：Stage2A 複数variable index read',
@@ -3426,14 +3426,14 @@
         expect:{ arrays:[{name:'a',values:['2','2']}], warningMax:0 }
       },
       {
-        name:'Stage2A if内variable index accessはunsupported維持',
-        code:makeMainCode(`    int a[1] = {1};\n    int i = 0;\n    if(a[i] > 0){\n        printf("WRONG");\n    }\n    return 0;`),
-        expect:{ output:'出力はまだありません。', warningMin:1, executedExcludes:['printf("WRONG'] }
+        name:'if条件の配列参照と短絡',
+        code:makeMainCode(`    int a[1] = {1};\n    int i = 0;\n    if(a[i] > 0 || a[i+1]){\n        printf("OK");\n    }\n    return 0;`),
+        expect:{ output:'OK', warningMax:0 }
       },
       {
-        name:'Stage2A while内variable index accessはunsupported維持',
-        code:makeMainCode(`    int a[1] = {1};\n    int i = 0;\n    while(a[i] > 0){\n        i++;\n    }\n    return 0;`),
-        expect:{ variables:['i = 0'], warningMin:1 }
+        name:'while条件の配列参照と最終判定',
+        code:makeMainCode(`    int a[1] = {1};\n    int i = 0;\n    while(i < 1 && a[i] > 0){\n        i++;\n    }\n    return 0;`),
+        expect:{ variables:['i = 1'], warningMax:0 }
       },
       {
         name:'Stage2B direct for bodyのvariable index readへ移行',
@@ -3441,10 +3441,10 @@
         expect:{ output:'1', variables:['i = 1'], warningMax:0, stepArrays:[{ name:'a', activeIndex:'[0]', accessLabel:'参照', sourceIndex:'i', resolvedIndex:0, resolutionIncludes:'a[i]→a[0]' }] }
       },
       {
-        name:'Stage2A array scanfのvariable indexはunsupported維持',
+        name:'scanfで変数添字の要素へ入力',
         code:makeMainCode(`    int a[1];\n    int i = 0;\n    scanf("%d", &a[i]);\n    return 0;`),
         input:'9',
-        expect:{ arrays:[{ name:'a', values:['—'] }], warningMin:1, hintsInclude:['安全なint算術式'] }
+        expect:{ arrays:[{ name:'a', values:['9'] }], warningMax:0, stepArrays:[{name:'a',activeIndex:'[0]',accessLabel:'代入'}] }
       }
     ];
 
@@ -3518,9 +3518,9 @@
         expect:{ output:'2', variables:['i = 1'], warningMax:0 }
       },
       {
-        name:'Stage2B for bodyのelement updateはunsupported維持',
+        name:'for本体の配列要素に後置++',
         code:makeMainCode(`    int a[1] = {1};\n    int i = 9;\n    for(i = 0; i < 1; i++){\n        a[i]++;\n    }\n    return 0;`),
-        expect:{ arrays:[{ name:'a', values:['1'] }], variables:['i = 9'], warningMin:1, hintsInclude:['要素更新は実行しません'] }
+        expect:{ arrays:[{ name:'a', values:['2'] }], variables:['i = 1'], warningMax:0 }
       },
       {
         name:'L-ARRAY4 対応へ移行：Stage2B for bodyのmultiple access',
@@ -3528,10 +3528,10 @@
         expect:{ variables:['i = 1','sum = 2'], warningMax:0 }
       },
       {
-        name:'Stage2B for bodyのarray scanfはunsupported維持',
+        name:'forのscanfで要素へ入力後に更新',
         code:makeMainCode(`    int a[1];\n    int i = 9;\n    for(i = 0; i < 1; i++){\n        scanf("%d", &a[i]);\n    }\n    return 0;`),
         input:'8',
-        expect:{ arrays:[{ name:'a', values:['—'] }], variables:['i = 9'], warningMin:1, hintsInclude:['scanfの形式を確認'] }
+        expect:{ arrays:[{ name:'a', values:['8'] }], variables:['i = 1'], warningMax:0 }
       },
       {
         name:'L-ARRAY4 対応へ移行：Stage2B for内ifのarray access',
@@ -3544,9 +3544,9 @@
         expect:{ output:'1',variables:['i = 1','j = 1'],warningMax:0 }
       },
       {
-        name:'Stage2B for header内array accessはunsupported維持',
+        name:'for初期化部の配列参照は未対応',
         code:makeMainCode(`    int a[1] = {0};\n    int i = 9;\n    for(i = a[0]; i < 1; i++){\n        printf("WRONG");\n    }\n    return 0;`),
-        expect:{ output:'出力はまだありません。', variables:['i = 9'], warningMin:1, hintsInclude:['forヘッダでの配列要素の参照／代入は未対応'], executedExcludes:['printf("WRONG'] }
+        expect:{ output:'出力はまだありません。', variables:['i = 9'], warningMin:1, hintsInclude:['forの初期化部・更新部での配列参照は未対応'], executedExcludes:['printf("WRONG'] }
       }
     ];
 
@@ -3966,7 +3966,7 @@
     rejectedTypedCase('複数宣言は未宣言参照で全員未登録', 'double a = 1.0, b = missing + 1;', ['a =', 'b ='],
       {bridgeVariables:[], types:{}});
     rejectedTypedCase('charの非対応escape拒否', "char c = '\\x41';", ['c =']);
-    rejectedTypedCase('float配列拒否', 'float a[2];', ['a =']);
+    rejectedTypedCase('float多次元配列拒否', 'float a[2][2];', ['a =']);
     rejectedTypedCase('char配列拒否', 'char a[2];', ['a =']);
     rejectedTypedCase('int配列へのfloat代入は未対応', 'int a[1] = {0};\nfloat f = 1.5f;\na[0] = f;', [],
       {arrays:[{name:'a', values:['0']}]});
@@ -4093,8 +4093,8 @@
     conditionalCase('非選択側の更新文は実行しない', 'int x = 0;\nif(1){\n    x = 1;\n}else{\n    x++;\n}',
       '1', true, 'if', 'else', {variables:['x = 1'], noStepsFor:['x++;']});
     conditionalTests.push({
-      name:'L-COND1 論理演算子は未対応',
-      code:makeMainCode('    if(1 && 1){\n        printf("WRONG");\n    }\n    return 0;'),
+      name:'L-COND1 不完全な論理式は未評価側も拒否',
+      code:makeMainCode('    if(0 && 1+){\n        printf("WRONG");\n    }\n    return 0;'),
       expect:{warningMin:1, decisions:[], noStepsFor:['printf("WRONG");']}
     });
     testCases.push(...conditionalTests);
@@ -8931,7 +8931,7 @@
           r=await run('int a[2];\na[0] = 5;\n'+statement+'\na[0] = 99;\nprintf("WRONG");\nreturn 0;');
           record(name+'安全停止・後続write/outputなし',r.hasWarnings&&r.output===''&&r.arrays[0].values[0]===5&&!!doc.querySelector('.failure-state'));
         }
-        for(const [name,body] of [['不正宣言','int a[0];'],['不正添字式','int a[2] = {0};\nprintf("%d", a[0 + ]);'],['配列scanf','int a[2];\nscanf("%d", &a[0]);']]){
+        for(const [name,body] of [['不正宣言','int a[0];'],['不正添字式','int a[2] = {0};\nprintf("%d", a[0 + ]);'],['配列scanf範囲外','int a[2];\nscanf("%d", &a[2]);']]){
           r=await run(body+'\nprintf("WRONG");\nreturn 0;');
           record(name+'を既存方針で拒否',r.hasWarnings&&!r.output.includes('WRONG'));
         }
@@ -9030,7 +9030,7 @@
         ['負数添字','int i = -1;','a[i] = 9;'],
         ['未宣言添字','','a[i] = 9;'],
         ['長さと同値','int i = 3;','printf("%d", a[i]);'],
-        ['要素更新は既存未対応','int i = 0;','a[i]++;']
+        ['前置の要素更新は対象外','int i = 0;','++a[i];']
       ]){
         r=run('int a[3] = {0};\n'+indexDecl+'\n'+statement+'\nprintf("WRONG");\nreturn 0;');
         record(name+': 安全拒否',r.hasWarnings&&r.output===''&&same(r.arrays[0].values,[0,0,0]));
@@ -9053,9 +9053,9 @@
       r=run('int a[1] = {0};\nint i = 0;\nwhile(i < 1){\na[i] = 8;\ni++;\n}\nprintf("AFTER");\nreturn 0;');
       record('L-EXAM2 while配列writeと後続実行',!r.hasWarnings&&r.output==='AFTER'&&r.arrays[0].values[0]===8);
       for(const [name,body] of [
-        ['0回for内ifの未対応更新','int a[1] = {0};\nint i;\nfor(i = 0; i < 0; i++){\nif(i == 0){\na[i]++;\n}\n}'],
-        ['二重forの未対応更新','int a[1] = {0};\nint i;\nint j;\nfor(i = 0; i < 1; i++){\nfor(j = 0; j < 1; j++){\na[j]++;\n}\n}'],
-        ['forヘッダ','int a[1] = {0};\nint i;\nfor(i = 0; i < a[0]; i++){\nprintf("WRONG");\n}'],
+        ['0回for内ifの未対応更新','int a[1] = {0};\nint i;\nfor(i = 0; i < 0; i++){\nif(i == 0){\na[i++]++;\n}\n}'],
+        ['二重forの未対応更新','int a[1] = {0};\nint i;\nint j;\nfor(i = 0; i < 1; i++){\nfor(j = 0; j < 1; j++){\na[j] += 1;\n}\n}'],
+        ['for更新部','int a[1] = {0};\nint i;\nfor(i = 0; i < 0; i = a[0]){\nprintf("WRONG");\n}'],
       ]){
         r=run(body+'\nprintf("WRONG");\nreturn 0;');
         record(name+': 対象外の事前検証を維持',r.hasWarnings&&r.output===''&&r.arrays[0].values[0]===0);
@@ -9153,8 +9153,10 @@
         ['本文write範囲外','int a[2] = {5};','i == 1','a[2] = 9;'],
         ['入れ子if拒否','int a[2] = {5};','i == 1','if(x < a[i]){\nx = a[i];\n}']
       ]){const r=run(decl+'\nint i;\nint x = 0;\nfor(i = 1; i < 2; i++){\nif('+condition+'){\n'+body+'\n}\n}\nprintf("WRONG");\nreturn 0;');record(name+' 安全停止',r.hasWarnings&&r.output===''&&new Map(r.variables).get('x')==='0');}
-      for(const decl of ['int i, x, a[2] = {1, 2, 3};','int i, x, a[2], x;','int i, x = missing, a[2];','int a[2], i, a;','int i,,a[2];','float i, a[2];','int i = 3, a[2], x = 1 / 0;']){const r=run(decl+'\nprintf("WRONG");\nreturn 0;');record('原子性 '+decl,r.hasWarnings&&r.output===''&&r.variables.length===0&&r.arrays.length===0);}
+      for(const decl of ['int i, x, a[2] = {1, 2, 3};','int i, x, a[2], x;','int i, x = missing, a[2];','int a[2], i, a;','int i,,a[2];','float i, a[2] = {1, 2, 3};','int i = 3, a[2], x = 1 / 0;']){const r=run(decl+'\nprintf("WRONG");\nreturn 0;');record('原子性 '+decl,r.hasWarnings&&r.output===''&&r.variables.length===0&&r.arrays.length===0);}
       let r=run('int a[2] = {3}, i = 1, x = i + 2;\nprintf("%d", x);\nreturn 0;');record('配列が先・左順scalar初期化',!r.hasWarnings&&r.output==='3'&&same(r.arrays[0].values,[3,0]));
+      r=run('float i, a[2];\nreturn 0;');
+      record('float変数と配列の混合宣言',!r.hasWarnings&&r.variables.length===1&&r.variables[0][0]==='i'&&r.arrays.length===1&&r.arrays[0].type==='float'&&same(r.arrays[0].initialized,[false,false]));
       r=run('int x = 7;\nint i, x, a[2];\nprintf("WRONG");');record('既存scalar重複の原子性',r.hasWarnings&&r.output===''&&same(r.variables,[['x','7']])&&r.arrays.length===0);
       return results;
     }

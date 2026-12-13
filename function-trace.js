@@ -185,7 +185,8 @@ const LiteFunctionTrace = (() => {
         lifetimes.get(active).exit=e.seq;
         active='main';locals=null;
       }else if(e.scopeId!==active) invalid('active scope');
-      if(['call','printf','program-end'].includes(flow) && active!=='main') invalid('main event');
+      if(['call','program-end'].includes(flow) && active!=='main') invalid('main event');
+      if(flow==='printf' && active!=='main' && (call?.phase!=='body' || stack.length)) invalid('callee stdout');
       const frame=active==='main'?main:locals;
       const visit=stack.at(-1);
       if(hasLoop || LOOP_KINDS.has(flow) || visit){
@@ -591,7 +592,7 @@ const LiteFunctionTrace = (() => {
         current.delete(id);
       }else if(row && event.kind==='loop-exit'){
         row.end=event.reason;
-        if(event.reason==='break') row.bodyAfter=pick(event.scopeId);
+        if(event.reason==='break' || (kind==='while' && event.reason==='return')) row.bodyAfter=pick(event.scopeId);
       }else if(row && event.kind==='input-wait') row.end='waiting-input';
       if(event.kind==='loop-exit'){
         current.delete(id);

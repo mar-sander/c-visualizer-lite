@@ -156,6 +156,7 @@ const LiteTraceRecorder = (() => {
       const {condition:expression,result,nextAction,comparison,castConversions,mathCalls,selected,chainIndex} = decision;
       return {expression,result,...pending.condition,
         ...(nextAction?{next:nextAction}:{}),
+        ...(decision.shortCircuit ? {shortCircuit:decision.shortCircuit.slice()} : {}),
         ...(comparison?{comparison:copyMetadata(comparison,budget)}:{}),
         ...(castConversions?.length?{cast:copyMetadata(castConversions,budget)}:{}),
         ...(mathCalls?.length?{math:copyMetadata(mathCalls,budget)}:{}),

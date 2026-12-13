@@ -33,7 +33,7 @@ const FunctionInputStage5Tests = (() => {
       ['未選択側構文不備','if(a<b){return b-a;}else{return a+;}'],
       ['戻り値なし側','if(a<b){return b-a;}else{a=a-b;}'],
       ['比較構文不備','if(a<){return b-a;}else{return a-b;}'],
-      ['ループ未対応','while(a<b){a=a+1;}return a;'],
+      ['whileの波括弧不足','while(a<b)a=a+1;return a;'],
       ['配列未対応','int x[2];return a-b;'],
       ['論理複合未対応','if(a<b && b>0){return b-a;}else{return a-b;}'],
       ['選択側0除算','if(a<b){return 1/0;}else{return a-b;}'],

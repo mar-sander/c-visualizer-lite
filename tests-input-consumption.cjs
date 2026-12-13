@@ -30,6 +30,15 @@ function pixel(buffer,x,y){const p=PNG.sync.read(buffer),i=(Math.floor(y)*p.widt
  await test('empty RUN waits with no consumed rows',async()=>{await run();assert.deepEqual(await marks(),[]);assert.equal(await p.evaluate(()=>cVisualizerLiteResult.inputRequired),true);});
  for(const [value,expected]of [['10',[0]],['10\n20',[0,1]],['10\n20\n30',[0,1,2]]])await test('staged INPUT '+JSON.stringify(value),async()=>{await edit(value);await submit();assert.deepEqual(await marks(),expected);});
  await test('required SUM = 60 and ECHO preserved',async()=>{assert.equal(await p.locator('.result-value').textContent(),'A = 10\nB = 20\nC = 30\nSUM = 60\n');assert.equal(await p.locator('#summary-output .execution-input-echo').count(),3);});
+ for(const header of ['for(i=0;i<10 && n>=0;i++){','while(i<10 && n>=0){'])await test('compressed input order '+header,async()=>{
+  const c=main('int i=0,n=0;\n'+header+'\nprintf("P");\nscanf("%d",&n);\n'+(header.startsWith('while')?'i++;\n':'')+'}\nprintf("Z");');
+  const values=Array.from({length:10},(_,i)=>i);
+  const r=await run(c,values.join('\n'));
+  assert(r.steps.some(s=>s.stepKind==='loop-omission' && s.omittedInputs?.length));
+  assert.deepEqual(await marks(),values);
+  assert.equal(await p.locator('.result-value').textContent(),values.map(n=>'P'+n+'\n').join('')+'Z');
+  assert.equal(r.output,'P'.repeat(10)+'Z');
+ });
  const cases=[
   ['unused extra row',code,'10\n20\n30\n40',[0,1,2]],
   ['repeated integers',code,'10\n10\n10\n10',[0,1,2]],
