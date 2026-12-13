@@ -13,7 +13,7 @@ async function runLiteGuideChecks(frame, width, full) {
   const rows = [];
   const results = {};
   const topics = ['はじめに', '基本的な使い方', '各機能の使い方', '画面・表示の調整',
-    '対応構文', '未対応構文・制限事項', 'マスクモード', 'リリースノート'];
+    '対応構文', '未対応構文・制限事項', 'マスクモード', 'リリースノート', '開発者の想い'];
 
   const assert = (condition, message) => {
     if (!condition) throw new Error(message);
@@ -86,9 +86,10 @@ async function runLiteGuideChecks(frame, width, full) {
     assert((w.getComputedStyle(nav).display !== 'none') === (width > 660), '画面幅に合う目次形式ではありません。');
     results.dialog = { width: rect.width, height: rect.height, viewport: [w.innerWidth, w.innerHeight] };
   });
-  await test('8項目・選択状態・本文スクロール・SVG・表・アコーディオン', () => {
+  await test('9項目・選択状態・本文スクロール・SVG・表・アコーディオン', () => {
     trigger.click();
     const html = [];
+    assert(nav.children.length === topics.length && picker.options.length === topics.length, '目次の項目数が違います。');
     assert(byId('guide-topic-title').textContent === topics[0], '初期項目が違います。');
     topics.forEach((title, index) => {
       select(index);
@@ -111,6 +112,12 @@ async function runLiteGuideChecks(frame, width, full) {
         assert(!details[2].open, '入出力表を閉じられません。');
       }
     });
+    const message = byId('guide-content');
+    assert(message.querySelectorAll('p').length === 6, '開発者の想いの段落数が違います。');
+    assert(message.textContent.includes('学ぶ者の可能性を折らない。') &&
+      message.textContent.includes('挑む者の勇気をくじかない。') &&
+      message.textContent.includes('C Code Visualizerが、あなたにとっての「思いやりの杖」でありますように。'),
+      '開発者の想いの本文が違います。');
     results.html = html;
   });
   await test('背景クリック・フォーカス復帰・連続開閉', async () => {
