@@ -467,7 +467,7 @@ int kasan(int a, int b){
 };
 
 // 常時表示の選択肢はHTML側に置き、解除対象だけをID単位で追加します。
-const UNLOCK_CODES = new Map([['getsample', 'samples'], ['getmask', 'mask'], ['getmovie', 'movie']]);
+const UNLOCK_CODES = new Map([['getsample', 'samples'], ['getexam', 'exam'], ['getmask', 'mask'], ['getmovie', 'movie']]);
 const UNLOCK_KEY = 'c-visualizer-lite-unlocks-v1';
 const UNLOCKED_OPTIONS = {
   samples:[
@@ -482,6 +482,7 @@ const UNLOCKED_OPTIONS = {
 };
 const UNLOCK_LABELS = {
   samples:'SAMPLE UNLOCKED',
+  exam:'EXAM UNLOCKED',
   mask:'MASK UNLOCKED',
   movie:'MOVIE UNLOCKED'
 };
@@ -514,6 +515,32 @@ function persistUnlocks(){
 
 function renderUnlockedSamples(){
   const select = $('sample-select');
+  if(unlockedIds.has('exam')){
+    if(select.querySelector('optgroup')) return;
+    const selected = select.value;
+    const placeholder = select.options[0];
+    placeholder.textContent = 'EXAM';
+    select.replaceChildren(placeholder);
+    select.setAttribute('aria-label', '学習教材（EXAM・SAMPLE）');
+    const groups = new Map();
+    for(const lesson of examLessons){
+      if(!groups.has(lesson.group)){
+        const group = document.createElement('optgroup');
+        group.label = lesson.group;
+        groups.set(lesson.group, group);
+        select.append(group);
+      }
+      groups.get(lesson.group).append(new Option(lesson.label, lesson.id));
+    }
+    const samples = document.createElement('optgroup');
+    samples.label = 'SAMPLE';
+    for(const [id, label] of UNLOCKED_OPTIONS.samples){
+      samples.append(new Option(label, id));
+    }
+    select.append(samples);
+    select.value = selected;
+    return;
+  }
   for(const [id, options] of Object.entries(UNLOCKED_OPTIONS)){
     if(!unlockedIds.has(id)) continue;
     for(const [value, label] of options){
@@ -3018,12 +3045,13 @@ editor.on('gutterClick', (_editor, line, gutter) => {
 $('sample-select').addEventListener('change', event => {
   if(discardFunctionAssist()) invalidateResult();
   const id = event.target.value;
-  const sample = sampleBody[id];
+  const exam = unlockedIds.has('exam') && examLessons.find(lesson => lesson.id === id);
+  const sample = exam ? exam.code : sampleBody[id];
   if(!sample) return;
   const code = typeof sample === 'string' ? sample :
     ['#include <stdio.h>', '', 'int main(void){', ...sample.map(line => line ? `    ${line}` : ''), '    return 0;', '}'].join('\n');
-  // 入力教材は毎回、最初のscanfで待機する状態から始めます。
-  if(id === 'scanfTwo' || id === 'scanfIf' || id === 'doWhileInput'){
+  // EXAMは教材ごとに入力を空にする。既存SAMPLEは入力教材だけを対象にする。
+  if(exam || id === 'scanfTwo' || id === 'scanfIf' || id === 'doWhileInput'){
     scanfInput.value = '';
   }
   editor.setValue(code);
