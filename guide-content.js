@@ -201,7 +201,7 @@ sum += 3;
 sum -= i;</code></pre>
 <p>変数を右辺に記述する場合は、宣言・初期化されている必要があります。</p>
 <p><strong>明示的な型変換</strong>　対応する式で <code>(int)</code>・<code>(float)</code>・<code>(double)</code> を使えます。<code>(float)a / b</code> はaを先に単精度へ変換し、<code>(float)(a / b)</code> は括弧内を先に計算します。aとbがintなら、後者では先に整数除算を行います。添字式の結果はintにしてください。サブ関数の対応する実引数や戻り値にも使えます。</p>
-<p><strong>数学関数</strong>　<code>#include &lt;math.h&gt;</code> を指定し、<code>sin</code>・<code>cos</code>・<code>tan</code> にラジアンの数値引数を1つ渡します。<code>sqrt(9)</code> は平方根の3、<code>atan(1)</code> は逆正接の約0.785398ラジアンを返します。どの関数も引数は絶対値1,000,000以下の有限値1個、戻り値はdouble型です。sqrtには0以上の値を渡してください。<code>sin((float)1)</code> のように引数をキャストできます。配列添字とfor文のヘッダーでの数学組込は対象外です。</p>
+<p><strong>数学関数</strong>　<code>#include &lt;math.h&gt;</code> を指定し、<code>sin</code>・<code>cos</code>・<code>tan</code> にラジアンの数値引数を1つ渡します。<code>sqrt(9)</code> は平方根の3、<code>atan(1)</code> は逆正接の約0.785398ラジアンを返します。どの関数も引数は絶対値1,000,000以下の有限値1個、戻り値はdouble型です。sqrtには0以上の値を渡してください。<code>sin((float)1)</code> のように引数をキャストできます。対応する<code>for</code>の初期化代入の右辺、継続条件、更新代入の右辺で数学組込を使えます。配列添字への数学組込呼び出しは対象外です。</p>
 <p><strong>複合代入</strong>　通常解析では、main関数直下や対応する分岐・ループ内、forの更新節で、数値または初期化済みスカラー変数を右辺にできます。Function Assistではサブ関数直下のforの直接の本体と、whileの本体やそのif・elseで使えます。そのforの更新節では数値リテラルを使います。</p>
 <p>記述例（抜粋）</p>
 <pre tabindex="0" aria-label="コード例"><code>#include &lt;math.h&gt;
