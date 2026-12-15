@@ -3596,10 +3596,13 @@ function visualizeCodeUnchecked(trace = null){
           );
         }
 
-        if(/^do\b/.test(structuralCode) || options.integrated && /^(?:for|while)\b/.test(structuralCode)){
+        if(/^(?:do|for|while)\b/.test(structuralCode)){
           const loop = inspectNestedLoop(index,{...options,containerEndIndex:safeEndIndex,
             mixedDepth:(options.mixedDepth || 1)+1,forDepth:options.forDepth || 0});
-          if(!loop.ok) return failure(loop.title || 'ループの記述を確認',loop.message,loop.causeIndex);
+          if(!loop.ok){
+            const title = loop.title === 'for文は未対応' ? '入れ子のブロックは未対応' : loop.title;
+            return failure(title || 'ループの記述を確認',loop.message,loop.causeIndex);
+          }
           nestedIfs.push(loop);
           index = loop.endIndex;
           continue;
@@ -4512,7 +4515,7 @@ function visualizeCodeUnchecked(trace = null){
       if(hasMultipleStatementsOnOneLine(trimmed)){
         return failure('while文の本体に1行で複数の文が書かれています。本体を部分実行せず、条件判定前に停止します。', 'while文本体の改行を確認', index);
       }
-      if(/^do\b/.test(structuralBodyCode) || (options.integrated || postTest) && /^(?:for|while)\b/.test(structuralBodyCode)){
+      if(/^(?:do|for|while)\b/.test(structuralBodyCode)){
         const nested = inspectNestedLoop(index,{...options,integrated:true,containerEndIndex:bodyEndIndex-1,
           mixedDepth:(options.mixedDepth || 1)+1,forDepth:options.forDepth || 0});
         if(!nested.ok) return failure(nested.message,nested.title,nested.causeIndex);
@@ -5100,6 +5103,9 @@ function visualizeCodeUnchecked(trace = null){
     if(containsArrayElementSyntax(header.condition) && !isArrayReadCondition(header.condition)){
       return failure('forの条件部では対応する添字式による配列要素の参照だけが可能です。', 'for文の配列参照を確認');
     }
+    if((options.mixedDepth || 1) > 12){
+      return failure('制御構造の入れ子は12階層までです。', '制御構造の安全上限');
+    }
     if(forDepth > MAX_FOR_NESTING_DEPTH){
       return failure(
         `for文の入れ子は最大${MAX_FOR_NESTING_DEPTH}階層まで対応しています。外側のfor文全体を初期化前に停止します。`,
@@ -5175,7 +5181,7 @@ function visualizeCodeUnchecked(trace = null){
         continue;
       }
 
-      if(/^do\b/.test(structuralBodyCode) || (options.integrated || false) && /^(?:while)\b/.test(structuralBodyCode)){
+      if(/^(?:do|while)\b/.test(structuralBodyCode)){
         const nested = inspectNestedLoop(index,{...options,integrated:true,containerEndIndex:safeEndIndex-1,
           mixedDepth:(options.mixedDepth || 1)+1,forDepth:forDepth});
         if(!nested.ok) return failure(nested.message,nested.title,nested.causeIndex);
@@ -5219,6 +5225,7 @@ function visualizeCodeUnchecked(trace = null){
         const nestedForNode = inspectSupportedFor(index, {
           ...options,
           forDepth:forDepth + 1,
+          mixedDepth:(options.mixedDepth || 1)+1,
           containerEndIndex:Math.max(index, safeEndIndex - 1)
         });
         if(!nestedForNode.ok){

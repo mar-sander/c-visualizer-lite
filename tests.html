@@ -557,9 +557,9 @@
         expect:{ output:'0', variables:['value = 0'], variablesExclude:['i ='], warningMin:1, hintsInclude:['入れ子のブロックは未対応'], executedExcludes:['value = 1;', 'value = 9;', 'value = 8;', 'value = 2;'] }
       },
       {
-        name:'内側if〜else内のwhileを外側ごと安全停止',
+        name:'L-PAST2 内側elseのwhileは0反復',
         code:`#include <stdio.h>\n\nint main(void){\n    int value = 0;\n    if(1){\n        value = 1;\n        if(0){\n            value = 8;\n        }else{\n            while(0){\n                value = 9;\n            }\n        }\n        value = 2;\n    }\n    printf("%d\\n", value);\n    return 0;\n}`,
-        expect:{ output:'0', variables:['value = 0'], warningMin:1, hintsInclude:['入れ子のブロックは未対応'], executedExcludes:['value = 1;', 'value = 8;', 'value = 9;', 'value = 2;'] }
+        expect:{ output:'2', variables:['value = 2'], warningMax:0, executedExcludes:['value = 8;', 'value = 9;'], stepCounts:{ 'while文の条件':1 } }
       },
       {
         name:'内側if〜else内のswitchを外側ごと安全停止',
@@ -567,9 +567,9 @@
         expect:{ output:'0', variables:['value = 0'], warningMin:1, hintsInclude:['入れ子のブロックは未対応'], executedExcludes:['value = 1;', 'value = 8;', 'value = 9;', 'value = 2;'] }
       },
       {
-        name:'未選択側の未対応構造も条件評価前に安全停止',
+        name:'L-PAST2 未選択elseでは内側whileを評価しない',
         code:`#include <stdio.h>\n\nint main(void){\n    int value = 0;\n    if(1){\n        value = 1;\n    }else{\n        if(0){\n            value = 8;\n        }else{\n            while(0){\n                value = 9;\n            }\n        }\n    }\n    printf("%d\\n", value);\n    return 0;\n}`,
-        expect:{ output:'0', variables:['value = 0'], warningMin:1, hintsInclude:['入れ子のブロックは未対応'], executedExcludes:['value = 1;', 'value = 8;', 'value = 9;'] }
+        expect:{ output:'1', variables:['value = 1'], warningMax:0, executedExcludes:['value = 8;', 'value = 9;'], stepCounts:{ 'while文の条件':0 } }
       },
       {
         name:'内側if〜elseでコメントと文字列の構造記号を誤認しない',
@@ -582,9 +582,9 @@
         expect:{ output:'出力はまだありません。', variables:['value = 0'], variablesExclude:['bonus ='], warningMin:1, hintsInclude:['分岐内の変数宣言は未対応'], decisions:[], executedExcludes:['int bonus = 5;', 'value = 2;', 'value = 9;', 'printf("CONTINUE'] }
       },
       {
-        name:'構造未対応を含む外側分岐を部分実行しない',
-        code:`#include <stdio.h>\n\nint main(void){\n    int value = 0;\n    if(1){\n        value = 1;\n        printf("WRONG-BEFORE-STRUCTURE\\n");\n        if(1){\n            while(0){\n                value = 9;\n            }\n        }\n        printf("WRONG-AFTER-STRUCTURE\\n");\n    }\n    printf("AFTER %d\\n", value);\n    return 0;\n}`,
-        expect:{ output:'AFTER 0', outputExcludes:['WRONG-BEFORE-STRUCTURE', 'WRONG-AFTER-STRUCTURE'], variables:['value = 0'], warningMin:1, hintsInclude:['入れ子のブロックは未対応'], executedExcludes:['value = 1;', 'value = 9;', 'printf("WRONG'] }
+        name:'L-PAST2 内側whileの前後を順に実行',
+        code:`#include <stdio.h>\n\nint main(void){\n    int value = 0;\n    if(1){\n        value = 1;\n        printf("BEFORE\\n");\n        if(1){\n            while(0){\n                value = 9;\n            }\n        }\n        printf("END\\n");\n    }\n    printf("AFTER %d\\n", value);\n    return 0;\n}`,
+        expect:{ output:'BEFORE\nEND\nAFTER 1', variables:['value = 1'], warningMax:0, executedExcludes:['value = 9;'], stepCounts:{ 'while文の条件':1 } }
       },
       {
         name:'内側if内のforを外側ごと安全停止',
@@ -1369,9 +1369,9 @@
         expect:{ output:'234', variables:['start = 1', 'i = 5'], warningMax:0, stepCounts:{ 'for文の条件':4, 'for文の更新':3 } }
       },
       {
-        name:'for本体のwhileを事前検証して部分実行しない',
-        code:makeMainCode(`    int i = 9;\n    printf("BEFORE");\n    for(i = 0; i < 2; i++){\n        printf("WRONG-EARLY");\n        while(i < 1){\n            i++;\n        }\n        printf("WRONG-LATE");\n    }\n    printf("WRONG-AFTER-WHILE");\n    return 0;`),
-        expect:{ output:'BEFORE', outputExcludes:['WRONG-EARLY', 'WRONG-LATE', 'WRONG-AFTER-WHILE'], variables:['i = 9'], warningMin:1, hintsInclude:['for文内の制御構造は未対応'], stepCounts:{ 'for文の初期化':0, 'for文の条件':0, 'for文の更新':0 }, executedExcludes:['printf("WRONG-EARLY', 'i++;', 'printf("WRONG-LATE', 'printf("WRONG-AFTER-WHILE'] }
+        name:'L-PAST2 for本体のwhileから外側の更新へ戻る',
+        code:makeMainCode(`    int i = 9;\n    printf("BEFORE");\n    for(i = 0; i < 2; i++){\n        printf("E");\n        while(i < 1){\n            i++;\n        }\n        printf("L");\n    }\n    printf("AFTER");\n    return 0;`),
+        expect:{ output:'BEFOREELAFTER', variables:['i = 2'], warningMax:0, stepCounts:{ 'for文の初期化':1, 'for文の条件':2, 'for文の更新':1, 'while文の条件':2 } }
       },
       {
         name:'Stage3 for本体のifを実行し内側braceを終端と誤認しない',
@@ -1459,9 +1459,9 @@
         expect:{ output:'出力はまだありません。', variables:['i = 9', 'j = 8', 'k = 7', 'm = 6'], warningMin:1, hintsInclude:['for文の入れ子は最大3階層まで対応'], stepCounts:{ 'for文の初期化':0 } }
       },
       {
-        name:'Stage1 ifからforへ入る構造は未対応のまま',
-        code:makeMainCode(`    int i = 9;\n    if(1){\n        for(i = 0; i < 1; i++){\n            printf("WRONG-IF-FOR");\n        }\n    }\n    printf("AFTER");\n    return 0;`),
-        expect:{ output:'AFTER', outputExcludes:['WRONG-IF-FOR'], variables:['i = 9'], warningMin:1, hintsInclude:['入れ子のブロックは未対応'], executedExcludes:['printf("WRONG-IF-FOR'] }
+        name:'L-PAST2 if内のforで1回出力',
+        code:makeMainCode(`    int i = 9;\n    if(1){\n        for(i = 0; i < 1; i++){\n            printf("X");\n        }\n    }\n    printf("AFTER");\n    return 0;`),
+        expect:{ output:'XAFTER', variables:['i = 1'], warningMax:0, stepCounts:{ 'for文の更新':1 } }
       },
       {
         name:'子for内scanfで1個入力',
@@ -1475,9 +1475,9 @@
         expect:{ output:'出力はまだありません。', variables:['i = 9', 'j = 8'], variablesExclude:['local ='], warningMin:1, hintsInclude:['for文内の変数宣言は未対応'], stepCounts:{ 'for文の初期化':0 } }
       },
       {
-        name:'Stage1 子for内whileは最外側初期化前に拒否',
+        name:'L-PAST2 子for内のwhile終了後に子forを更新',
         code:makeMainCode(`    int i = 9;\n    int j = 8;\n    for(i = 0; i < 1; i++){\n        for(j = 0; j < 1; j++){\n            while(j < 2){\n                j++;\n            }\n        }\n    }\n    return 0;`),
-        expect:{ output:'出力はまだありません。', variables:['i = 9', 'j = 8'], warningMin:1, hintsInclude:['for文内の制御構造は未対応'], stepCounts:{ 'for文の初期化':0 } }
+        expect:{ output:'出力はまだありません。', variables:['i = 1', 'j = 3'], warningMax:0, stepCounts:{ 'for文の初期化':2, 'while文の条件':3 } }
       },
       {
         name:'Stage1 子forヘッダ内宣言は最外側初期化前に拒否',
@@ -1490,9 +1490,9 @@
         expect:{ output:'出力はまだありません。', outputExcludes:['WRONG'], variables:['i = 9'], warningMin:1, hintsInclude:['初期化・条件・更新を省略したfor文は現在未対応'], stepCounts:{ 'for文の初期化':0 } }
       },
       {
-        name:'Stage1 子for内ifの未選択側も再帰的に事前検証',
-        code:makeMainCode(`    int i = 9;\n    int j = 8;\n    for(i = 0; i < 1; i++){\n        for(j = 0; j < 1; j++){\n            if(1){\n                printf("WRONG-EARLY");\n            }else{\n                while(j < 2){\n                    j++;\n                }\n            }\n        }\n    }\n    return 0;`),
-        expect:{ output:'出力はまだありません。', outputExcludes:['WRONG'], variables:['i = 9', 'j = 8'], warningMin:1, hintsInclude:['入れ子のブロックは未対応'], stepCounts:{ 'for文の初期化':0 } }
+        name:'L-PAST2 子forの未選択else内のwhileを評価しない',
+        code:makeMainCode(`    int i = 9;\n    int j = 8;\n    for(i = 0; i < 1; i++){\n        for(j = 0; j < 1; j++){\n            if(1){\n                printf("EARLY");\n            }else{\n                while(j < 2){\n                    j++;\n                }\n            }\n        }\n    }\n    return 0;`),
+        expect:{ output:'EARLY', variables:['i = 1', 'j = 1'], warningMax:0, stepCounts:{ 'for文の初期化':2, 'while文の条件':0 }, executedExcludes:['j++;'] }
       },
       {
         name:'Stage1 最外側0反復では内側の未宣言条件を評価しない',
@@ -2365,14 +2365,14 @@
         expect:{ output:"WRONG", variables:["i = 1","value = 23"], warningMax:0, stepsInclude:["入力値 23"] }
       },
       {
-        name:'Stage3 for内if分岐の入れ子forを事前拒否',
-        code:makeMainCode(`    int i = 7;\n    int j = 8;\n    for(i = 0; i < 1; i++){\n        if(1){\n            for(j = 0; j < 1; j++){\n                printf("WRONG-INNER-FOR");\n            }\n        }\n    }\n    printf("WRONG-AFTER");\n    return 0;`),
-        expect:{ output:'出力はまだありません。', outputExcludes:['WRONG'], variables:['i = 7', 'j = 8'], warningMin:1, hintsInclude:['入れ子のブロックは未対応'], stepCounts:{ 'for文の初期化':0 } }
+        name:'L-PAST2 for内ifの子forから復帰',
+        code:makeMainCode(`    int i = 7;\n    int j = 8;\n    for(i = 0; i < 1; i++){\n        if(1){\n            for(j = 0; j < 1; j++){\n                printf("INNER");\n            }\n        }\n    }\n    printf("AFTER");\n    return 0;`),
+        expect:{ output:'INNERAFTER', variables:['i = 1', 'j = 1'], warningMax:0, stepCounts:{ 'for文の初期化':2 } }
       },
       {
-        name:'Stage3 for内if分岐のwhileを事前拒否',
-        code:makeMainCode(`    int i = 7;\n    for(i = 0; i < 1; i++){\n        if(1){\n            while(i < 3){\n                i = i + 1;\n            }\n        }\n    }\n    printf("WRONG");\n    return 0;`),
-        expect:{ output:'出力はまだありません。', outputExcludes:['WRONG'], variables:['i = 7'], warningMin:1, hintsInclude:['入れ子のブロックは未対応'], stepCounts:{ 'for文の初期化':0 } }
+        name:'L-PAST2 for内ifのwhileから復帰',
+        code:makeMainCode(`    int i = 7;\n    for(i = 0; i < 1; i++){\n        if(1){\n            while(i < 3){\n                i = i + 1;\n            }\n        }\n    }\n    printf("AFTER");\n    return 0;`),
+        expect:{ output:'AFTER', variables:['i = 4'], warningMax:0, stepCounts:{ 'for文の更新':1, 'while文の条件':4 } }
       },
       {
         name:'L-EXAM2 for内if breakを所有forが消費',
@@ -2385,9 +2385,9 @@
         expect:{ output:'出力はまだありません。', outputExcludes:['WRONG'], variables:['i = 7'], warningMin:1, hintsInclude:['if分岐内の文は未対応'], stepCounts:{ 'for文の初期化':0 } }
       },
       {
-        name:'Stage3 0反復forでもif内未対応構造を拒否',
-        code:makeMainCode(`    int i = 9;\n    for(i = 0; i < 0; i++){\n        if(0){\n            while(i < 2){\n                i = i + 1;\n            }\n        }\n    }\n    printf("WRONG-ZERO");\n    return 0;`),
-        expect:{ output:'出力はまだありません。', outputExcludes:['WRONG-ZERO'], variables:['i = 9'], warningMin:1, stepCounts:{ 'for文の初期化':0, 'for文の条件':0 } }
+        name:'L-PAST2 0反復forのif内whileは未実行',
+        code:makeMainCode(`    int i = 9;\n    for(i = 0; i < 0; i++){\n        if(0){\n            while(i < 2){\n                i = i + 1;\n            }\n        }\n    }\n    printf("AFTER");\n    return 0;`),
+        expect:{ output:'AFTER', variables:['i = 0'], warningMax:0, stepCounts:{ 'for文の初期化':1, 'for文の条件':1, 'while文の条件':0 }, executedExcludes:['i = i + 1;'] }
       },
       {
         name:'Stage3 未選択if側の更新文は実行しない',
@@ -2722,14 +2722,14 @@
         expect:{ output:'501', variables:['i = 500', 'j = 1'], warningMax:0, hintsExclude:['安全上限'], stepsInclude:['【for終了】', '【1回目】', '【while終了】'] }
       },
       {
-        name:'Stage1A 0反復while内のwhileも事前拒否',
-        code:makeMainCode(`    int i = 10;\n    printf("BEFORE");\n    while(i < 5){\n        while(i < 4){\n            i++;\n        }\n    }\n    printf("WRONG");\n    return 0;`),
-        expect:{ output:'BEFORE', outputExcludes:['WRONG'], variables:['i = 10'], warningMin:1, hintsInclude:['while文内の制御構造は未対応'], stepCounts:{ 'while文の条件':0 }, executedExcludes:['i++;', 'printf("WRONG'] }
+        name:'L-PAST2 while内の子whileは未実行',
+        code:makeMainCode(`    int i = 10;\n    printf("BEFORE");\n    while(i < 5){\n        while(i < 4){\n            i++;\n        }\n    }\n    printf("AFTER");\n    return 0;`),
+        expect:{ output:'BEFOREAFTER', variables:['i = 10'], warningMax:0, stepCounts:{ 'while文の条件':1, 'for文の初期化':0 }, executedExcludes:['i++;'] }
       },
       {
-        name:'Stage1A 0反復while内のforも事前拒否',
-        code:makeMainCode(`    int i = 10;\n    int j = 9;\n    while(i < 5){\n        for(j = 0; j < 1; j++){\n            i++;\n        }\n    }\n    printf("WRONG");\n    return 0;`),
-        expect:{ output:'出力はまだありません。', outputExcludes:['WRONG'], variables:['i = 10', 'j = 9'], warningMin:1, hintsInclude:['while文内の制御構造は未対応'], stepCounts:{ 'while文の条件':0, 'for文の初期化':0 }, executedExcludes:['i++;', 'printf("WRONG'] }
+        name:'L-PAST2 while内の子forは未実行',
+        code:makeMainCode(`    int i = 10;\n    int j = 9;\n    while(i < 5){\n        for(j = 0; j < 1; j++){\n            i++;\n        }\n    }\n    printf("AFTER");\n    return 0;`),
+        expect:{ output:'AFTER', variables:['i = 10', 'j = 9'], warningMax:0, stepCounts:{ 'while文の条件':1, 'for文の初期化':0 }, executedExcludes:['i++;'] }
       },
       {
         name:'Stage1B 0反復while内ifは構造検証だけ行い条件を評価しない',
@@ -2903,24 +2903,24 @@
         expect:{ output:'出力はまだありません。', outputExcludes:['WRONG'], variables:['i = 0', 'value = 未初期化'], warningMin:1, hintsInclude:['printfの値を確認'], stepsInclude:['【1回目】', 'while文の本体内のif文で処理を継続できない'], stepsExclude:['【終了判定】', '【while終了】'], executedExcludes:['i = 1;', 'printf("WRONG");'] }
       },
       {
-        name:'Stage1B 0反復でもwhile内if内whileを事前拒否',
-        code:makeMainCode(`    int i = 10;\n    while(i < 5){\n        if(i == 0){\n            while(i < 1){\n                i++;\n            }\n        }\n    }\n    printf("WRONG");\n    return 0;`),
-        expect:{ output:'出力はまだありません。', outputExcludes:['WRONG'], variables:['i = 10'], warningMin:1, hintsInclude:['while文を含むif文の入れ子は現在未対応'], stepCounts:{ 'while文の条件':0 }, executedExcludes:['i++;', 'printf("WRONG");'] }
+        name:'L-PAST2 while内のif内whileは未実行',
+        code:makeMainCode(`    int i = 10;\n    while(i < 5){\n        if(i == 0){\n            while(i < 1){\n                i++;\n            }\n        }\n    }\n    printf("AFTER");\n    return 0;`),
+        expect:{ output:'AFTER', variables:['i = 10'], warningMax:0, stepCounts:{ 'while文の条件':1, 'for文の初期化':0 }, executedExcludes:['i++;'] }
       },
       {
-        name:'Stage1B 0反復でもwhile内if内forを事前拒否',
-        code:makeMainCode(`    int i = 10;\n    int j = 9;\n    while(i < 5){\n        if(i == 0){\n            for(j = 0; j < 1; j++){\n                i = i + 1;\n            }\n        }\n    }\n    printf("WRONG");\n    return 0;`),
-        expect:{ output:'出力はまだありません。', outputExcludes:['WRONG'], variables:['i = 10', 'j = 9'], warningMin:1, hintsInclude:['for文を含むif文の入れ子は現在未対応'], stepCounts:{ 'while文の条件':0, 'for文の初期化':0 }, executedExcludes:['i = i + 1;', 'printf("WRONG");'] }
+        name:'L-PAST2 while内のif内forは未実行',
+        code:makeMainCode(`    int i = 10;\n    int j = 9;\n    while(i < 5){\n        if(i == 0){\n            for(j = 0; j < 1; j++){\n                i = i + 1;\n            }\n        }\n    }\n    printf("AFTER");\n    return 0;`),
+        expect:{ output:'AFTER', variables:['i = 10', 'j = 9'], warningMax:0, stepCounts:{ 'while文の条件':1, 'for文の初期化':0 }, executedExcludes:['i = i + 1;'] }
       },
       {
-        name:'Stage1B 未選択if側のwhileも条件判定前に拒否',
-        code:makeMainCode(`    int i = 0;\n    while(i < 1){\n        if(0){\n            while(i < 1){\n                i++;\n            }\n        }else{\n            i = i + 1;\n        }\n    }\n    printf("WRONG");\n    return 0;`),
-        expect:{ output:'出力はまだありません。', outputExcludes:['WRONG'], variables:['i = 0'], warningMin:1, hintsInclude:['while文を含むif文の入れ子は現在未対応'], stepCounts:{ 'while文の条件':0, 'if文の条件':0 }, executedExcludes:['i++;', 'i = i + 1;', 'printf("WRONG");'] }
+        name:'L-PAST2 while内の未選択if内whileは未実行',
+        code:makeMainCode(`    int i = 0;\n    while(i < 1){\n        if(0){\n            while(i < 1){\n                i++;\n            }\n        }else{\n            i = i + 1;\n        }\n    }\n    printf("AFTER");\n    return 0;`),
+        expect:{ output:'AFTER', variables:['i = 1'], warningMax:0, stepCounts:{ 'while文の条件':2, 'for文の初期化':0 }, executedExcludes:['i++;'] }
       },
       {
-        name:'Stage1B 未選択else側のforも条件判定前に拒否',
-        code:makeMainCode(`    int i = 0;\n    int j = 9;\n    while(i < 1){\n        if(1){\n            i = i + 1;\n        }else{\n            for(j = 0; j < 1; j++){\n                i = i + 1;\n            }\n        }\n    }\n    printf("WRONG");\n    return 0;`),
-        expect:{ output:'出力はまだありません。', outputExcludes:['WRONG'], variables:['i = 0', 'j = 9'], warningMin:1, hintsInclude:['for文を含むif文の入れ子は現在未対応'], stepCounts:{ 'while文の条件':0, 'for文の初期化':0 }, executedExcludes:['i = i + 1;', 'printf("WRONG");'] }
+        name:'L-PAST2 while内の未選択else内forは未実行',
+        code:makeMainCode(`    int i = 0;\n    int j = 9;\n    while(i < 1){\n        if(1){\n            i = i + 1;\n        }else{\n            for(j = 0; j < 1; j++){\n                i = i + 1;\n            }\n        }\n    }\n    printf("AFTER");\n    return 0;`),
+        expect:{ output:'AFTER', variables:['i = 1', 'j = 9'], warningMax:0, stepCounts:{ 'while文の条件':2, 'for文の初期化':0 } }
       },
       {
         name:'Stage1B while内3階層ifを事前拒否',
@@ -7989,28 +7989,34 @@
     }
   },
   {
-    "name": "L-WHILE1 P2 範囲保護 ネスト",
-    "code": "#include <stdio.h>\nint main(void){\nint i=0;\nwhile(i<1){\nwhile(i<1){\ni++;\n}\ni++;\n}\nprintf(\"WRONG\");\nreturn 0;\n}",
+    "name": "L-WHILE1 P2 L-PAST2 実行 ネスト",
+    "code": "#include <stdio.h>\nint main(void){\nint i=0;\nwhile(i<1){\nwhile(i<1){\ni++;\n}\ni++;\n}\nprintf(\"END\");\nreturn 0;\n}",
     "expect": {
-      "warningMin": 1,
-      "outputExcludes": [
-        "WRONG"
-      ],
+      "warningMax": 0,
+      "output": "END",
+      "variables": ["i = 2"],
       "phase2": {
-        "decisions": []
+        "decisions": [
+          {"result": true, "leftValue": 0, "rightValue": 1, "nextAction": "body"},
+          {"result": true, "leftValue": 0, "rightValue": 1, "nextAction": "body"},
+          {"result": false, "leftValue": 1, "rightValue": 1, "nextAction": "exit"},
+          {"result": false, "leftValue": 2, "rightValue": 1, "nextAction": "exit"}
+        ]
       }
     }
   },
   {
-    "name": "L-WHILE1 P2 範囲保護 forネスト",
-    "code": "#include <stdio.h>\nint main(void){\nint i=0;\nwhile(i<1){\nfor(i=0;i<1;i++){\nprintf(\"X\");\n}\ni++;\n}\nprintf(\"WRONG\");\nreturn 0;\n}",
+    "name": "L-WHILE1 P2 L-PAST2 実行 forネスト",
+    "code": "#include <stdio.h>\nint main(void){\nint i=0;\nwhile(i<1){\nfor(i=0;i<1;i++){\nprintf(\"X\");\n}\ni++;\n}\nprintf(\"END\");\nreturn 0;\n}",
     "expect": {
-      "warningMin": 1,
-      "outputExcludes": [
-        "WRONG"
-      ],
+      "warningMax": 0,
+      "output": "XEND",
+      "variables": ["i = 2"],
       "phase2": {
-        "decisions": []
+        "decisions": [
+          {"result": true, "leftValue": 0, "rightValue": 1, "nextAction": "body"},
+          {"result": false, "leftValue": 2, "rightValue": 1, "nextAction": "exit"}
+        ]
       }
     }
   },
