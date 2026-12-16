@@ -338,7 +338,16 @@ const FunctionPreflight = (() => {
           if(value(parent)==='[')return false;
           if(value(parent)==='(' && (['printf','if','while','for','scanf'].includes(value(parent-1)) || byName.has(value(parent-1)))){
             const owner=value(parent-1),end=pairs.get(parent);
-            if(owner==='for' || owner==='scanf')return false;
+            if(owner==='scanf')return false;
+            if(owner==='for'){
+              if(value(end+1)!=='{' || typeof parseForHeader!=='function' ||
+                typeof codeWithoutComments!=='function') return false;
+              const header=parseForHeader(expressionSource(parent-1,end+2),{allowIdentifierUpdate:fn.name==='main'});
+              return header.ok &&
+                inspectConditionalExpressionSyntax(header.initialization.expression) &&
+                inspectConditionalExpressionSyntax(header.condition,fn.name==='main') &&
+                (header.update.type!=='assignment' || inspectConditionalExpressionSyntax(header.update.expression));
+            }
             const spans=owner==='printf'||byName.has(owner)?split(parent+1,end):[[parent+1,end]];
             const span=spans.find(([a,b])=>a<=index&&index<b);
             return !!span && inspectConditionalExpressionSyntax(expressionSource(span[0],span[1]),true);

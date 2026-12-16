@@ -145,8 +145,22 @@ await test('5C','function user-call quota retained independently of math',async(
 await test('5C','while condition FLOW and chain math decision records',async()=>{const r=await run(main('int i=0,n=0;\nwhile(cos(i)>0.5){\ni++;\n}\nif(sin(0)>1){\nn=1;\n}else if(cos(0)>0){\nn=2;\n}else{\nn=3;\n}\nprintf("%d %d",i,n);'));assert(!r.hasWarnings,JSON.stringify(r.diagnostics));assert.equal(r.output,'2 2');await p.locator('.result-flow-button').click();const v=await p.evaluate(()=>{activeStep=currentSteps.findIndex(s=>s.branchDecision?.mathCalls);renderStep();return flow.innerText;});assert(v.includes('数学組込'));return {output:r.output,view:v};});
 
 
+await test('5C','legal math for header executes',async()=>{
+  const code=main('int i;\nfor(i=0;sin(i)<0.5;i++){\nprintf("X");\n}');
+  const route=await p.evaluate(code=>FunctionAssistRouting.classify(code),code);
+  assert.equal(route.route,'NORMAL');
+  const r=await engine(code);
+  assert(!r.hasWarnings,JSON.stringify(r.diagnostics));
+  assert.equal(r.output,'X');
+  assert.equal(variables(r).get('i'),'1');
+  const decisions=r.steps.filter(s=>s.loopDecision?.kind==='for').map(s=>s.loopDecision);
+  assert.deepEqual(decisions.map(d=>d.result),[true,false]);
+  assert.deepEqual(decisions.map(d=>d.mathCalls.map(c=>[c.name,c.argumentValue,c.resultType])),[
+    [['sin',0,'double']],[['sin',1,'double']]
+  ]);
+  return {output:r.output,decisions};
+});
 for(const [label,code] of [
- ['for header',main('int i;\nfor(i=0;sin(i)<1;i++){\nprintf("X");\n}')],
  ['bare statement',main('sin(0);')],
  ['quoted header',main('double d=sin(0);').replace('<math.h>','"math.h"')]
 ])await test('5C','closed context '+label,async()=>{const route=await p.evaluate(code=>FunctionAssistRouting.classify(code),code);assert.equal(route.route,'DIAGNOSTIC');const r=await engine(code);assert(r.hasWarnings);assert.equal(r.variables.length,0);assert.equal(r.output,'');return r.diagnostics;});
