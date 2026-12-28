@@ -73,7 +73,9 @@ const FunctionExecutionCoreTests = (() => {
   yes('サブ関数直下のwhileと引数の分離',program('while(a<b){a=a+1;}\nreturn a;','a,b','int a=2,b=5;'),'s = 5\n',{a:2,b:5,s:5});
   for(const body of ['while(a<2)a=a+1;\nreturn a;', 'int x[2]={1,2};\nreturn a;', 'scanf("%d",a);\nreturn a;', 'if(a){printf("x");}\nreturn a;', 'return kasan(a,b);', 'return other(a,b);', 'return a;\nprintf("%q",a);','{int x;}\nreturn a;', 'static int x=1;\nreturn x;', 'return sizeof(a);'])no('サブ関数未対応 '+body,program(body));
   yes('右辺式で1回呼出',main('int s;\ns=1+kasan(2,5);')+definition('return a+b;'),'',{s:8});
-  for(const statement of ['int s=kasan(2,5);','printf("%d",kasan(2,5));','if(1){\ns=kasan(2,5);\n}','for(s=0;s<1;s++){\ns=kasan(2,5);\n}'])no('対応外main呼出形 '+statement,main('int s;\n'+statement)+definition('return a+b;'));
+  yes('初期化式の呼出',main('int s=kasan(2,5);')+definition('return a+b;'),'');
+  yes('printf引数の呼出',main('int s=7;\nprintf("%d",kasan(2,5));')+definition('return a+b;'),'7');
+  for(const statement of ['if(1){\ns=kasan(2,5);\n}','for(s=0;s<1;s++){\ns=kasan(2,5);\n}'])no('対応外main呼出形 '+statement,main('int s;\n'+statement)+definition('return a+b;'));
   no('グローバル変数','int g=4;\n'+textbook);
   no('マクロ','#define X 2\n'+textbook);
   no('mainのscanf未接続',program(undefined,'2,5','int a;\nscanf("%d",&a);'));

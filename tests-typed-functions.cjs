@@ -76,6 +76,24 @@ await test('3B','float scalar passed to double parameter',async()=>{
 const withRhs=(expr,options={})=>program({pt:['float'],rt:'float',target:'int',
  before:'float source=2.5;',args:'source',body:'return p0+1;',...options})
  .replace('answer=measure(source);','answer='+expr+';');
+const withConsumer=(body,definition='float sample(float x){return x+0.5f;}')=>definition+'\n'+main(body);
+await test('3B','short circuit in call consumers',async()=>{
+ const r=await core(withConsumer(
+   'int result=1 || sample(0);\nif(sample(1)>0 && (1 || sample(0))){result=2;}\n'+
+   'printf("%d %d",result,0 && sample(0));'));
+ assert(r.ok);assert.equal(r.output,'2 0');assert.equal(r.metrics.calls,1);
+ assert.equal(r.steps.filter(s=>s.functionEvent==='return-resume').length,1);
+});
+for(const [stmt,commit] of [
+ ['int result=sample(2)/0;','declare'],
+ ['printf("%f %f", sample(2), sample(1)/0);','printf'],
+ ['if(sample(2)/0){printf("WRONG");}','branch-decision']
+])await test('3B','no consumer commit after error '+commit,async()=>{
+ const r=await core(withConsumer(stmt));
+ assert.equal(r.status,'error');assert.equal(r.output,'');assert.equal(r.metrics.calls,commit==='printf'?2:1);
+ assert(!r.steps.some(s=>s.functionEvent===commit));assert.equal(r.variables.length,0);
+ assert.equal(r.steps.at(-1).activeScopeId,'main');
+});
 await test('3B','same function twice with one caller write',async()=>{
  const r=await core(withRhs('measure(source)+measure(source)'));
  assert(r.ok);assert.equal(value(r).value,7);assert.equal(r.metrics.calls,2);
@@ -155,6 +173,28 @@ async function begin(code=EXAM05,input=''){
 }
 async function accept(){await p.locator('.function-assist-accept').click();await settle();return p.evaluate(()=>structuredClone(functionAssistResult));}
 async function goStep(index){return p.evaluate(index=>{activeStep=index;renderStep();return {index:activeStep,text:flow.innerText,step:structuredClone(currentSteps[index]),boxes:[...document.querySelectorAll('[data-variable-key]')].map(e=>({key:e.dataset.variableKey,type:e.dataset.variableType,text:e.innerText}))};},index);}
+await test('3C','init, condition and printf use recorded call returns',async()=>{
+ await begin(withConsumer('float saved=sample(2)+sample(1);\n'+
+   'if(saved==sample(3)+0.5){printf("%.1f %.1f", saved, sample(0));}'));
+ const r=await accept();assert(r.ok);assert.equal(r.output,'4.0 0.5');assert.equal(r.metrics.calls,4);
+ const read=()=>p.evaluate(()=>{
+   const doc=LiteFunctionTrace.parse(JSON.stringify(getCurrentFunctionTrace()));
+   return LiteFunctionTrace.project(doc,{table:'calls'}).rows;
+ });
+ const calls=await read();assert.deepEqual(calls.map(c=>c.consumer),['declare','declare','condition','printf']);
+ assert(calls.every(c=>c.restore.write===null));
+ await p.locator('.result-flow-button').click();
+ await p.evaluate(()=>{
+   window.evaluations=0;
+   window.evaluateArithmeticExpression=()=>{window.evaluations++;throw Error('replay evaluated');};
+ });
+ const at=kind=>r.steps.findIndex(s=>s.functionEvent===kind);
+ const initialized=await goStep(at('declare'));assert(initialized.boxes.some(b=>b.key==='main:saved' && b.text.includes('4')));
+ const resumed=await goStep(at('return-resume'));assert(!resumed.boxes.some(b=>b.key==='main:saved'));
+ assert(resumed.text.includes('代入はまだ行いません'));
+ const out=await goStep(at('printf'));assert.equal(out.step.outputAtStep,'4.0 0.5');
+ assert.deepEqual(await read(),calls);assert.equal(await p.evaluate(()=>window.evaluations),0);
+});
 await test('3C','mixed calls, distinct frames and replay without evaluation',async()=>{
  const expr='(int)(measure(source)*offset(2,source)-measure(1))+answer';
  const code='double offset(int n,float a){return n+a;}\n'+

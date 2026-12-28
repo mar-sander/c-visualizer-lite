@@ -1463,7 +1463,7 @@ function evaluateArithmeticExpression(expr, variables, resolveArrayAccess = null
   }
 
   function parseFactor(){
-    if((hasCast || hasMath) && factorDepth >= EXPLICIT_CAST_LIMITS.depth) return {ok:false,error:(hasMath?'数学関数を含む式':'cast式')+'の括弧・単項演算の安全な深さ32を超えています。'};
+    if((hasCast || hasMath || plan?.ends) && factorDepth >= EXPLICIT_CAST_LIMITS.depth) return {ok:false,error:(hasMath?'数学関数を含む式':'cast式')+'の括弧・単項演算の安全な深さ32を超えています。'};
     factorDepth++;
     try{return parseFactorValue();}finally{factorDepth--;}
   }
@@ -2036,7 +2036,7 @@ function matchScalarDeclaration(text){
 }
 
 // 書式解析と書式化は既存の関数を使い、引数検査だけをそのまま抽出します。
-function evaluatePrintfArguments(parsedFormat, args, state, resolveArrayRead = null){
+function evaluatePrintfArguments(parsedFormat, args, state, resolveArrayRead = null, evaluateArg = null){
   const values = [];
   const results = [];
   let ok = true;
@@ -2050,7 +2050,7 @@ function evaluatePrintfArguments(parsedFormat, args, state, resolveArrayRead = n
 
   for(const [index, arg] of args.entries()){
     if(!ok) break;
-    const result = evaluateExpression(
+    const result = evaluateArg ? evaluateArg(arg,index) : evaluateExpression(
       arg,
       state.variables,
       resolveArrayRead,

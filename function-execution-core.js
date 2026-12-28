@@ -119,8 +119,9 @@ const FunctionExecutionCore = (() => {
       }
       if(!inspectConditionalExpressionSyntax(expr)) fault('EXPRESSION_SYNTAX','式の構文が不正または関数コアの対応範囲外です。',statement,'validation');
     }
-    function expressionValue(expr, frame, statement, intOnly){
-      const result = evaluateExpression(expr,frame.state.variables,null,frame.state.variableTypes);
+    function expressionValue(expr, frame, statement, intOnly, plan, bodies){
+      const result = plan ? consumerValue(frame,statement,plan,bodies) :
+        evaluateExpression(expr,frame.state.variables,null,frame.state.variableTypes);
       if(!result.ok) fault('EXPRESSION_VALUE',result.error,statement);
       if(intOnly && result.type !== 'int') fault('INT_REQUIRED','この関数処理にはint型の式が必要です。',statement);
       return result;
@@ -131,7 +132,7 @@ const FunctionExecutionCore = (() => {
       if(!converted.ok) fault('VALUE_RANGE',converted.error,statement);
       return {name,type,value:converted.value};
     }
-    function declare(frame, statement){
+    function declare(frame, statement, bodies){
       const state = frame.state;
       if(state.variableOrder.length+statement.declarators.length > limits.variablesPerFrame) fault('VARIABLE_LIMIT','フレームの変数数が開発用上限を超えています。',statement,'runtime',true);
       const staging = { ...state, variables:Object.assign(Object.create(null),state.variables), variableTypes:Object.assign(Object.create(null),state.variableTypes) };
@@ -142,7 +143,7 @@ const FunctionExecutionCore = (() => {
         let castConversions = [];
         let mathCalls = [];
         if(item.expr !== undefined){
-          const result = expressionValue(item.expr,{state:staging},statement,false);
+          const result = expressionValue(item.expr,{state:staging},statement,false,item.plan,bodies);
           castConversions=result.castConversions || [];
           mathCalls=result.mathCalls || [];
           const converted = convertScalarValue(result.value,statement.type);
@@ -256,7 +257,7 @@ const FunctionExecutionCore = (() => {
               control=runBody(branch.body,frame,bodies);
               break;
             }
-            const evaluated=expressionValue(branch.condition,frame,branch,false),conditionMet=evaluated.value!==0;
+            const evaluated=expressionValue(branch.condition,frame,branch,false,branch.plan,bodies),conditionMet=evaluated.value!==0;
             const simpleReturn=node.branches.length===2 && node.branches[1].condition===null &&
               node.branches.every(part=>part.body.length===1 && part.body[0].kind==='return') && frame!==main && !loop;
             emit('branch-decision',branch,{branchDecision:{condition:branch.condition,conditionMet,
@@ -268,20 +269,22 @@ const FunctionExecutionCore = (() => {
               break;
             }
           }
-        }else if(node.kind==='declare') declare(frame,node);
+        }else if(node.kind==='declare') declare(frame,node,bodies);
         else if(node.kind==='assign') assign(frame,node);
         else if(node.kind==='update') writeLoopScalar(frame,node,'update');
         else if(node.kind==='for' || node.kind==='do-while' || node.kind==='while') control=runLoop(node,frame,bodies);
         else if(node.kind==='scanf') control=readInput(node,frame);
-        else if(node.kind==='printf') print(node,frame);
+        else if(node.kind==='printf') print(node,frame,bodies);
         else if(node.kind==='call') control=call(node,bodies);
         else if(node.kind==='break' || node.kind==='return') return {kind:node.kind,node};
         if(control) return control;
       }
       return null;
     }
-    function print(statement,frame){
-      const args = evaluatePrintfArguments(statement.parsedFormat,statement.args,frame.state);
+    function print(statement,frame,bodies){
+      const args = evaluatePrintfArguments(statement.parsedFormat,statement.args,frame.state,null,statement.argPlans &&
+        ((expr,index)=>statement.argPlans[index] ? consumerValue(frame,statement,statement.argPlans[index],bodies) :
+          evaluateExpression(expr,frame.state.variables,null,frame.state.variableTypes)));
       if(!args.ok) fault('PRINTF_VALUE',args.error,statement);
       const formatted = formatPrintfString(statement.parsedFormat,args.values);
       if(output.length+formatted.text.length > limits.outputCharacters) fault('OUTPUT_LIMIT','共通出力が開発用の文字数上限を超えます。',statement,'runtime',true);
@@ -358,17 +361,23 @@ const FunctionExecutionCore = (() => {
         let cursor=begin, fallback=false;
         do{
           const marker=nodeAt(cursor,cursor+2);
-          let condition=null;
+          let condition=null, plan;
           if(!fallback){
             const open=skipSpace(cursor+2);
             if(masked[open]!=='(')fault('BRANCH_FORM','ifの条件を括弧で囲んでください。',marker,'validation');
             const end=balanced(open,'(',')');
             condition=masked.slice(open+1,end).trim();
-            checkCondition(condition,marker,'if条件');
+            const calls=callsIn(open+1,end);
+            if(calls.length){
+              if(inLoop || calls.some(call=>call.consumer?.kind!=='condition')){
+                fault('CALL_CONTEXT','ループ内や対応外の条件では関数を呼び出せません。',marker,'validation');
+              }
+              plan=expressionPlan(calls,calls[0].consumer.range,marker,'condition');
+            }else checkCondition(condition,marker,'if条件');
             cursor=skipSpace(end+1);
           }
           const part=parseBlock(cursor,depth,inLoop);
-          branches.push({...marker,condition,body:part.body});
+          branches.push({...marker,condition,plan,body:part.body});
           cursor=skipSpace(part.end);
           if(fallback || !/^else\b/.test(masked.slice(cursor))) break;
           cursor=skipSpace(cursor+4);
@@ -426,49 +435,60 @@ const FunctionExecutionCore = (() => {
         const end=postTest?next+1:block.end;
         return {...nodeAt(begin,end),kind,condition,body:block.body};
       }
+      const callsIn=(start,end)=>catalog.calls.filter(c=>c.range.start.offset>=start && c.range.end.offset<=end);
+      function callSite(call,statement,index,count){
+        const callee=catalog.functions.find(f=>f.name===call.callee);
+        const args=call.arguments.map(arg=>masked.slice(arg.range.start.offset,arg.range.end.offset).trim());
+        for(const expr of args) checkExpression(expr,statement);
+        return {callee,args,index,count,range:call.range};
+      }
+      function expressionPlan(calls,range,statement,consumer){
+        const {start,end}=range, expr=masked.slice(start.offset,end.offset);
+        const plan={ok:true,tokens:[],callSites:new Map(),expr,consumer};
+        if(consumer) plan.ends=new Map(); // Syntax inspection provides the short-circuit jumps.
+        let cursor=start.offset;
+        function appendUntil(offset){
+          const part=tokenizeExpression(masked.slice(cursor,offset),!!consumer);
+          if(!part.ok) fault('EXPRESSION_SYNTAX',part.error,statement,'validation');
+          plan.tokens.push(...part.tokens);
+        }
+        for(const [i,call] of calls.entries()){
+          const site=callSite(call,statement,i+1,calls.length);
+          if(site.range.start.offset<cursor || site.range.end.offset>end.offset){
+            fault('CALL_CONTEXT','呼出の入れ子は使えません。',statement,'validation');
+          }
+          appendUntil(site.range.start.offset);
+          plan.callSites.set(plan.tokens.length,site);
+          plan.tokens.push(site.callee.name);
+          cursor=site.range.end.offset;
+        }
+        appendUntil(end.offset);
+        if(!inspectExpressionParts(expr,false,false,plan)){
+          fault('EXPRESSION_SYNTAX','呼出を含む式を確認してください。',statement,'validation');
+        }
+        return plan;
+      }
       function parse(begin,end,depth,inLoop){
-        const text=masked.slice(begin,end).trim(),node=nodeAt(begin,end);
-        const calls = catalog.calls.filter(c => c.range.start.offset >= node.start && c.range.end.offset <= node.end);
-        if(calls.length){
+        const node=nodeAt(begin,end), calls=callsIn(begin,end);
+        const context=calls[0]?.consumer?.kind;
+        const sourceText=masked.slice(begin,end).trim();
+        // Catalog offsets use the original source. Normalize whitespace only for
+        // the existing statement matchers when a new context spans lines.
+        const text=context ? sourceText.replace(/[\r\n]/g,' ') : sourceText;
+        if(calls.length && context===undefined){
           const {assignmentTarget,expressionRange}=calls[0];
           if(fn.name!=='main' || depth || !(expressionRange || calls.length===1 && calls[0].directMainAssignment)){
-            fault('CALL_CONTEXT','関数呼出はmain直下のスカラー代入の右辺に置いてください。',node,'validation');
+            fault('CALL_CONTEXT','関数呼出は対応するmainの式に置いてください。',node,'validation');
           }
           node.kind='call';node.target=assignmentTarget;
-          const sites=calls.map((call,i)=>{
-            const callee=catalog.functions.find(f=>f.name===call.callee);
-            const args=call.arguments.map(arg=>masked.slice(arg.range.start.offset,arg.range.end.offset).trim());
-            for(const expr of args) checkExpression(expr,node);
-            return {callee,args,index:i+1,count:calls.length,range:call.range};
-          });
           if(expressionRange){
-            // Each catalogued call occupies one factor in the arithmetic plan.
-            // Resolution happens only when the evaluator reaches that factor.
-            const {start,end}=expressionRange;
-            node.expr=masked.slice(start.offset,end.offset);
-            const plan={ok:true,tokens:[],callSites:new Map()};
-            let cursor=start.offset;
-            function appendUntil(offset){
-              const part=tokenizeExpression(masked.slice(cursor,offset));
-              if(!part.ok) fault('EXPRESSION_SYNTAX',part.error,node,'validation');
-              plan.tokens.push(...part.tokens);
-            }
-            for(const site of sites){
-              if(site.range.start.offset<cursor || site.range.end.offset>end.offset){
-                fault('CALL_CONTEXT','呼出の入れ子は使えません。',node,'validation');
-              }
-              appendUntil(site.range.start.offset);
-              plan.callSites.set(plan.tokens.length,site);
-              plan.tokens.push(site.callee.name);
-              cursor=site.range.end.offset;
-            }
-            appendUntil(end.offset);
-            if(!inspectExpressionParts(node.expr,false,false,plan)){
-              fault('EXPRESSION_SYNTAX','呼出を含む右辺の式を確認してください。',node,'validation');
-            }
-            node.plan=plan;
-          }else node.direct=sites[0];
+            node.plan=expressionPlan(calls,expressionRange,node);
+            node.expr=node.plan.expr;
+          }else node.direct=callSite(calls[0],node,1,1);
           return node;
+        }
+        if(context && (inLoop || calls.some(call=>call.consumer?.kind!==context))){
+          fault('CALL_CONTEXT','ループ内や対応しない文脈では関数を呼び出せません。',node,'validation');
         }
         const multiple = parseMultipleScalarDeclaration(text), single = matchScalarDeclaration(text);
         if(multiple.matched || single){
@@ -477,7 +497,16 @@ const FunctionExecutionCore = (() => {
           node.kind='declare';node.type=multiple.matched ? multiple.type : single[1];
           node.declarators=multiple.matched ? multiple.declarators : [{name:single[2],expr:single[3]}];
           if(fn.name !== 'main' && !FUNCTION_TYPES.has(node.type)) fault('LOCAL_TYPE','サブ関数の局所宣言はint/float/doubleだけです。',node,'validation');
-          for(const item of node.declarators){checkedName(item.name,node);if(names.has(item.name)) fault('DUPLICATE_LOCAL','仮引数または局所変数の名前が重複しています。',node,'validation');names.add(item.name);if(item.expr !== undefined) checkExpression(item.expr,node);}
+          if(context==='declare'){
+            if(node.declarators.length!==1 || !single?.[3]) fault('CALL_CONTEXT','呼出を含む初期化は変数1つずつ宣言してください。',node,'validation');
+            node.declarators[0].plan=expressionPlan(calls,calls[0].consumer.range,node,'declare');
+          }
+          for(const item of node.declarators){
+            checkedName(item.name,node);
+            if(names.has(item.name)) fault('DUPLICATE_LOCAL','仮引数または局所変数の名前が重複しています。',node,'validation');
+            names.add(item.name);
+            if(item.expr!==undefined && !item.plan) checkExpression(item.expr,node);
+          }
         }else if(/^return\b/.test(text)){
           const match=text.match(/^return\s+([\s\S]+);$/);
           if(!match) fault('RETURN_SYNTAX','returnには整数式とセミコロンが必要です。',node,'validation');
@@ -502,12 +531,20 @@ const FunctionExecutionCore = (() => {
           node.args=match[2] ? splitArgs(match[2]) : [];
           if(fn.name!=='main' && node.args.length!==node.parsedFormat.specifiers.length)
             fault('PRINTF_FORMAT','printfの書式指定子と引数の数が一致しません。',node,'validation');
-          for(const expr of node.args) checkExpression(expr,node);
+          if(context==='printf'){
+            if(node.args.length!==node.parsedFormat.specifiers.length) fault('PRINTF_FORMAT','printfの書式指定子と引数の数が一致しません。',node,'validation');
+            node.argPlans=node.args.map((_,i)=>{
+              const group=calls.filter(call=>call.consumer.arg===i);
+              return group.length ? expressionPlan(group,group[0].consumer.range,node,'printf') : null;
+            });
+          }
+          for(const [i,expr] of node.args.entries()) if(!node.argPlans?.[i]) checkExpression(expr,node);
         }else{
           const match=text.match(/^([A-Za-z_]\w*)\s*=\s*([\s\S]+);$/);
           if(!match) fault('UNSUPPORTED_STATEMENT','この本文はL-FUNC3の直線的な宣言・代入・return対応範囲外です。',node,'validation');
           node.kind='assign';node.name=match[1];node.expr=match[2];checkedName(node.name,node);checkExpression(node.expr,node);
         }
+        if(context && context!==node.kind) fault('CALL_CONTEXT','呼出を置ける式を確認してください。',node,'validation');
         return node;
       }
       function parseSequence(begin,end,depth,inLoop){
@@ -548,7 +585,7 @@ const FunctionExecutionCore = (() => {
     }
     function invoke(statement, bodies, site){
       const target=statement.target,fn=site.callee;
-      if(!hasOwnSymbol(main.state.variables,target)||!FUNCTION_TYPES.has(executionScalarType(main.state,target))) fault('CALL_TARGET','戻り値の代入先は宣言済みint/float/doubleスカラーが必要です。',statement);
+      if(!statement.consumer && (!hasOwnSymbol(main.state.variables,target)||!FUNCTION_TYPES.has(executionScalarType(main.state,target)))) fault('CALL_TARGET','戻り値の代入先は宣言済みint/float/doubleスカラーが必要です。',statement);
       const signature=fn.descriptor,parameters=fn.definitions[0].parameters;
       if(!signature || !FUNCTION_TYPES.has(signature.returnType) || !Array.isArray(signature.parameterTypes) ||
         signature.parameterTypes.length>4 || signature.parameterTypes.length!==parameters.length ||
@@ -565,10 +602,10 @@ const FunctionExecutionCore = (() => {
       if(callCount>=limits.calls) fault('CALL_LIMIT','関数呼出数が開発用上限に達しました。',statement,'runtime',true);
       const callId=++callCount;
       emit('call',statement,{callId,calleeName:fn.name,
-        ...(site.count>1 ? {operand:{index:site.index,count:site.count}} : {}),
+        ...(site.count>1 && !statement.consumer ? {operand:{index:site.index,count:site.count}} : {}),
         argumentBindings:bindings.map(b=>({...b})),
         ...expressionMetadata({castConversions:bindings.flatMap(b=>b.castConversions||[]),mathCalls:bindings.flatMap(b=>b.mathCalls||[])})},
-        undefined,trace?{target,returnType:signature.returnType,expression:statement.expr}:undefined);
+        undefined,trace?{target,returnType:signature.returnType,expression:statement.expr,consumer:statement.consumer}:undefined);
       const callee = {functionName:fn.name,scopeId:fn.name+'#'+callId,callId,callLineNo:statement.lineNo,state:createMainExecutionState()};
       parameters.forEach((param,i)=>declareExecutionScalar(callee.state,param.name,bindings[i].value,param.type));
       emit('arguments',statement,{lineNo:fn.definitions[0].headerRange.start.line,range:fn.definitions[0].headerRange,
@@ -586,16 +623,29 @@ const FunctionExecutionCore = (() => {
         ...expressionMetadata(result)});
       return {ok:true,...control,callId,calleeName:fn.name,readable:fn.name};
     }
+    function resumeExpression(statement,returned){
+      emit('return-resume',statement,{callId:returned.callId,calleeName:returned.calleeName,
+        returnType:returned.type,returnValue:returned.value,
+        returnDisplay:displayScalarValue(returned.value,returned.type)},{frame:main});
+    }
+    function consumerValue(frame,statement,plan,bodies){
+      const invocation={...statement,expr:plan.expr,consumer:plan.consumer};
+      return evaluateArithmeticExpression(plan.expr,frame.state.variables,null,frame.state.variableTypes,{
+        ...plan,resolveCall(site){
+          const returned=invoke(invocation,bodies,site);
+          if(!returned.ok) fault('CALL_CONTEXT','式中では入力待ちを伴う呼出は使えません。',invocation);
+          resumeExpression(invocation,returned);
+          return returned;
+        }
+      });
+    }
     function call(statement,bodies){
       const target=statement.target;
       let returned;
       function resolveCall(site){
         returned=invoke(statement,bodies,site);
         if(returned.ok && site.index<site.count){
-          // Leave the callee without writing the caller's target.
-          emit('return-resume',statement,{callId:returned.callId,calleeName:site.callee.name,
-            returnType:returned.type,returnValue:returned.value,
-            returnDisplay:displayScalarValue(returned.value,returned.type)},{frame:main});
+          resumeExpression(statement,returned);
         }
         return returned;
       }

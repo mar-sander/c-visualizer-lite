@@ -2428,7 +2428,7 @@ const isReusableFunctionResult = function(attempt, result){
     result.steps.some(step => step.functionEvent === 'scanf') &&
     result.steps.some(step => step.functionName === 'main' && step.functionEvent === 'call' &&
       step.calleeName && step.calleeName !== 'main' && result.steps.some(returned =>
-        returned.functionEvent === 'return-assign' && returned.functionName === 'main' &&
+        ['return-assign','return-resume'].includes(returned.functionEvent) && returned.functionName === 'main' &&
         returned.callId === step.callId && returned.calleeName === step.calleeName));
 };
 

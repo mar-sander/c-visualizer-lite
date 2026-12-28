@@ -99,9 +99,11 @@ const FunctionPreflightTests = (() => {
     const [call]=result.calls;
     return !call.directMainAssignment && call.assignmentTarget==='s' && !!call.expressionRange;
   });
+  add('printf引数内呼出',withCall('printf("%d",kasan(2,5));'),'DEFINITE',null,
+    r=>r.calls[0].consumer?.kind==='printf');
+  add('宣言時呼出',withCall('int x=kasan(2,5);'),'DEFINITE',null,
+    r=>r.calls[0].consumer?.kind==='declare');
   for(const [label,body,code] of [
-    ['printf引数内呼出','printf("%d",kasan(2,5));','CALL_CONTEXT_UNSUPPORTED'],
-    ['宣言時呼出','int x=kasan(2,5);','CALL_CONTEXT_UNSUPPORTED'],
     ['if内呼出','if(1){\ns=kasan(2,5);\n}','CALL_CONTEXT_UNSUPPORTED'],
     ['for内呼出','for(s=0;s<1;s++){\ns=kasan(2,5);\n}','CALL_CONTEXT_UNSUPPORTED'],
     ['波かっこなしif呼出','if(1) s=kasan(2,5);','CALL_CONTEXT_UNSUPPORTED'],

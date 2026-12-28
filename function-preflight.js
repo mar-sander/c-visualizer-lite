@@ -315,31 +315,59 @@ const FunctionPreflight = (() => {
         while(parent >= 0 && value(parent) !== '{') parent = parents[parent];
         return parent;
       }
-      function assignmentExpression(start,index,callEnd){
-        if(fn.name!=='main' || enclosingCurly(index)!==open || !identifier(start) ||
-           value(start+1)!=='=' || index<start+2 || withIO.has(value(index))) return null;
-        const first=start+2;
-        let end=first, depth=0, operandEnd=-1;
-        for(;end<close && value(end)!==';';end++){
-          const t=value(end);
-          if(end-first>=256 || tokens[end].range.end.offset-tokens[first].range.start.offset>2048) return null;
+      function safeCallExpression(first,end,index,callEnd,logical=false){
+        if(first>index || end<=callEnd || end-first>256) return null;
+        if(tokens[end-1].range.end.offset-tokens[first].range.start.offset>2048) return null;
+        let depth=0, operandEnd=-1;
+        for(let pos=first;pos<end;pos++){
+          const t=value(pos);
           if(t==='(' && ++depth>32) return null;
           if(t===')') depth--;
-          // Arguments are validated separately. Count every token and level,
-          // including commas and casts inside other independent operands.
-          if(end<=operandEnd) continue;
-          if(identifier(end)){
-            if(value(end+1)==='('){
+          // Arguments have their own checks, while all their tokens count here.
+          if(pos<=operandEnd) continue;
+          if(identifier(pos)){
+            if(value(pos+1)==='('){
               if(!byName.has(t) || withIO.has(t) || t==='main') return null;
-              operandEnd=pairs.get(end+1);
-              if(end<index && index<operandEnd) return null; // nested call
+              operandEnd=pairs.get(pos+1);
+              if(operandEnd>=end || pos<index && index<operandEnd) return null;
             }else if(RESERVED_NAMES.has(t) && !FUNCTION_TYPES.has(t)) return null;
-          }else if(tokens[end].kind==='punctuation' && !'()+-*/%'.includes(t)) return null;
+          }else if(tokens[pos].kind==='punctuation' && !(logical?'()+-*/%<>!=&|':'()+-*/%').includes(t)) return null;
         }
-        if(end<=callEnd || end===close || depth!==0 || parents[end]!==open) return null;
-        const expression=expressionSource(first,end);
-        if(/\+\+|--/.test(expression)) return null;
+        if(depth!==0 || /\+\+|--/.test(expressionSource(first,end))) return null;
         return tokenRange(first,end);
+      }
+      function assignmentExpression(start,index,callEnd){
+        if(fn.name!=='main' || enclosingCurly(index)!==open || !identifier(start) || value(start+1)!=='=') return null;
+        let end=start+2;
+        while(end<close && end-start<=258 && value(end)!==';') end++;
+        return parents[end]===open && value(end)===';' ? safeCallExpression(start+2,end,index,callEnd) : null;
+      }
+      function consumingExpression(start,index,callEnd){
+        if(fn.name!=='main' || withIO.has(value(index))) return null;
+        const curly=enclosingCurly(index);
+        for(let parent=parents[index];parent>curly;parent=parents[parent]){
+          if(parents[parent]!==curly || value(parent)!=='(') continue;
+          const end=pairs.get(parent), owner=value(parent-1);
+          if(owner==='if' && value(end+1)==='{'){
+            const range=safeCallExpression(parent+1,end,index,callEnd,true);
+            return range && {kind:'condition',range};
+          }
+          if(owner==='printf' && parent-1===start && !byName.has(owner) && value(end+1)===';' &&
+             !locals.some(local=>local.name===owner && local.position<start && local.scope===open)){
+            const args=split(parent+1,end);
+            if(args.length<2 || args[0][1]-args[0][0]!==1 || tokens[args[0][0]].kind!=='string') return null;
+            const arg=args.findIndex(([a,b],i)=>i>0 && a<=index && callEnd<b);
+            if(arg<1) return null;
+            const range=safeCallExpression(...args[arg],index,callEnd,true);
+            return range && {kind:'printf',range,arg:arg-1};
+          }
+        }
+        if(curly!==open || !FUNCTION_TYPES.has(value(start)) || !identifier(start+1) || value(start+2)!=='=') return null;
+        let end=start+3;
+        while(end<close && end-start<=259 && value(end)!==';') end++;
+        if(parents[end]!==open || value(end)!==';' || split(start+1,end).length!==1) return null;
+        const range=safeCallExpression(start+3,end,index,callEnd,true);
+        return range && {kind:'declare',range};
       }
       // トークン境界で形を限定し、本文の式も実行せずに検査します。
       function supportedFor(index, start){
@@ -519,19 +547,23 @@ const FunctionPreflight = (() => {
         if(locals.some(local => local.name === callee && local.position < index && ancestors.has(local.scope))){
           diagnose('CALLEE_SHADOWED', '関数名が局所変数で隠れているため、関数呼出と確定できません。', call.range, 'UNSUPPORTED');
         }
-        let start = index - 1;
-        while(start > open && !([';', '{', '}'].includes(value(start)) && (parents[start] === open || (value(start) === '}' && parents[parents[start]] === open)))) start--;
+        const curly=enclosingCurly(index);
+        let start=index-1;
+        while(start>curly && !([';', '{', '}'].includes(value(start)) &&
+          (parents[start]===curly || value(start)==='}' && parents[parents[start]]===curly))) start--;
         start++;
         const simple = fn.name === 'main' && parents[index] === open &&
           index === start + 2 && identifier(start) && value(start + 1) === '=' && value(callEnd + 1) === ';';
         const rhs = simple ? null : assignmentExpression(start,index,callEnd);
+        const consumer=simple || rhs ? null : consumingExpression(start,index,callEnd);
         if(simple || rhs){
           call.assignmentTarget = value(start);
           const declared = locals.findLast(local => local.name === call.assignmentTarget && local.position < start && local.scope === open);
           if(!declared || !FUNCTION_TYPES.has(declared.type) || !declared.scalar) diagnose('ASSIGNMENT_TARGET_UNSUPPORTED', '呼出結果の代入先は、main直下で先に宣言されたint/float/doubleスカラーに限定します。', call.range, 'UNSUPPORTED');
           else if(rhs) call.expressionRange=rhs;
           else call.directMainAssignment = true;
-        }else diagnose(fn.name === callee ? 'RECURSION_UNSUPPORTED' : fn.name !== 'main' ? 'SUBFUNCTION_CALL_UNSUPPORTED' : 'CALL_CONTEXT_UNSUPPORTED', '呼出はmain直下のスカラー代入の右辺に置いてください。式中の入出力、入れ子の呼出や副作用を伴う式は使えません。', call.range, 'UNSUPPORTED');
+        }else if(consumer) call.consumer=consumer;
+        else diagnose(fn.name === callee ? 'RECURSION_UNSUPPORTED' : fn.name !== 'main' ? 'SUBFUNCTION_CALL_UNSUPPORTED' : 'CALL_CONTEXT_UNSUPPORTED', 'mainでのスカラー代入・単一変数の初期化・printf引数・if条件に対応しています。式中の入出力、入れ子の呼出や副作用を伴う式は使えません。', call.range, 'UNSUPPORTED');
         for(const [a, b] of args){
           const expr=expressionSource(a,b);
           const castArgument=typeof containsExplicitCastCandidate==='function' && containsExplicitCastCandidate(expr) &&
