@@ -296,6 +296,14 @@ const FunctionPreflight = (() => {
     for(let i=0;i<tokens.length;i++)if(identifier(i) && MATH_NAMES.has(value(i)) && value(i+1)!=='('){
       diagnose('MATH_NAME_COLLISION','数学組込名を変数・関数値として使う形は未対応です。',tokens[i].range,'UNSUPPORTED');
     }
+    // 式内に置けるのは、外部への入出力を伴わない単一の呼出だけ。
+    // 再帰・別関数呼出・グローバル状態は既存の構造検査で拒否する。
+    const withIO = new Set();
+    for(const {fn,open,close} of bodies){
+      for(let i=open+1;i<close;i++){
+        if(BUILTINS.has(value(i)) && value(i+1)==='(') withIO.add(fn.name);
+      }
+    }
     // 本文を実行せず、宣言・呼出の形と、後続が参照する構造位置だけを記録します。
     for(const body of bodies){
       const { fn, open, close } = body;
@@ -306,6 +314,26 @@ const FunctionPreflight = (() => {
         let parent = parents[index];
         while(parent >= 0 && value(parent) !== '{') parent = parents[parent];
         return parent;
+      }
+      function assignmentExpression(start,index,callEnd){
+        if(fn.name!=='main' || enclosingCurly(index)!==open || !identifier(start) ||
+           value(start+1)!=='=' || index<start+2 || withIO.has(value(index))) return null;
+        const first=start+2;
+        let end=first, depth=0;
+        for(;end<close && value(end)!==';';end++){
+          const t=value(end);
+          if(end-first>=256 || tokens[end].range.end.offset-tokens[first].range.start.offset>2048) return null;
+          if(t==='(' && ++depth>32) return null;
+          if(t===')') depth--;
+          if(end>=index && end<=callEnd) continue;
+          if(identifier(end)){
+            if(value(end+1)==='(' || RESERVED_NAMES.has(t) && !FUNCTION_TYPES.has(t)) return null;
+          }else if(tokens[end].kind==='punctuation' && !'()+-*/%'.includes(t)) return null;
+        }
+        if(end<=callEnd || end===close || depth!==0 || parents[end]!==open) return null;
+        const expression=expressionSource(first,end);
+        if(/\+\+|--/.test(expression)) return null;
+        return tokenRange(first,end);
       }
       // トークン境界で形を限定し、本文の式も実行せずに検査します。
       function supportedFor(index, start){
@@ -490,12 +518,14 @@ const FunctionPreflight = (() => {
         start++;
         const simple = fn.name === 'main' && parents[index] === open &&
           index === start + 2 && identifier(start) && value(start + 1) === '=' && value(callEnd + 1) === ';';
-        if(simple){
+        const rhs = simple ? null : assignmentExpression(start,index,callEnd);
+        if(simple || rhs){
           call.assignmentTarget = value(start);
           const declared = locals.findLast(local => local.name === call.assignmentTarget && local.position < start && local.scope === open);
           if(!declared || !FUNCTION_TYPES.has(declared.type) || !declared.scalar) diagnose('ASSIGNMENT_TARGET_UNSUPPORTED', '呼出結果の代入先は、main直下で先に宣言されたint/float/doubleスカラーに限定します。', call.range, 'UNSUPPORTED');
+          else if(rhs) call.expressionRange=rhs;
           else call.directMainAssignment = true;
-        }else diagnose(fn.name === callee ? 'RECURSION_UNSUPPORTED' : fn.name !== 'main' ? 'SUBFUNCTION_CALL_UNSUPPORTED' : 'CALL_CONTEXT_UNSUPPORTED', '呼出はmain直下の既存int/float/double変数への単純な戻り値代入だけを初期対象にします。', call.range, 'UNSUPPORTED');
+        }else diagnose(fn.name === callee ? 'RECURSION_UNSUPPORTED' : fn.name !== 'main' ? 'SUBFUNCTION_CALL_UNSUPPORTED' : 'CALL_CONTEXT_UNSUPPORTED', '呼出はmain直下のスカラー代入の右辺に1個だけ置けます。式中では入出力を伴う関数は使えません。', call.range, 'UNSUPPORTED');
         for(const [a, b] of args){
           const expr=expressionSource(a,b);
           const castArgument=typeof containsExplicitCastCandidate==='function' && containsExplicitCastCandidate(expr) &&

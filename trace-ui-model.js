@@ -182,7 +182,9 @@ const TraceNotebook = (() => {
       visit.omitted=candidates.length-visit.scalars.length;
       visit.callLabel=visit.call ? visit.call.callee+'('+visit.call.bindings.map(binding=>binding.expression).join(', ')+')' : 'main';
       visit.callReturn=visit.call?.returning ? format(visit.call.returning.converted[1]) : null;
-      visit.callRestore=visit.call?.restore ? visit.call.restore.id.slice('main:'.length)+' = '+text(visit.call.restore.after) : null;
+      const expression=visit.call?.expression;
+      visit.callRestore=visit.call?.restore ? visit.call.restore.id.slice('main:'.length)+' = '+
+        (expression ? expression+' → ' : '')+text(visit.call.restore.after) : null;
     }
     function project(visit, selections){
       if(!selections.length) return [];

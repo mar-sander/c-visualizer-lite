@@ -73,6 +73,33 @@ await test('3B','float scalar passed to double parameter',async()=>{
  const binding=r.steps.find(s=>s.functionEvent==='arguments').argumentBindings[0];
  assert.equal(binding.sourceType,'float');assert.equal(binding.parameterType,'double');
 });
+const withRhs=(expr,options={})=>program({pt:['float'],rt:'float',target:'int',
+ before:'float source=2.5;',args:'source',body:'return p0+1;',...options})
+ .replace('answer=measure(source);','answer='+expr+';');
+for(const expr of ['measure(source)+measure(source)','source++ + measure(source)',
+ 'measure(source)+(source=0)','measure(source)+','measure(source)&&source']){
+ await test('3B','reject before execution '+expr,async()=>{
+   const r=await core(withRhs(expr));assert.equal(r.status,'error');
+   assert.equal(r.metrics.calls,0);assert.equal(r.steps.length,1);
+   assert(['preflight','validation'].includes(r.diagnostics[0].phase));
+ });
+}
+for(const body of ['printf("side effect");','scanf("%f",&p0);']){
+ await test('3B','no IO in expression call '+body,async()=>{
+   const r=await core(withRhs('measure(source)+1',{body:body+'\nreturn p0;'}));
+   assert.equal(r.diagnostics[0].code,'CALL_CONTEXT_UNSUPPORTED');
+   assert.equal(r.output,'');assert.equal(r.metrics.calls,0);
+ });
+}
+for(const [expr,reason] of [['measure(source)/0','EXPRESSION_VALUE'],
+ ['measure(source)*10000000000000000.0','VALUE_RANGE']]){
+ await test('3B','no partial assignment '+expr,async()=>{
+   const r=await core(withRhs(expr));assert.equal(r.status,'error');
+   assert.equal(r.diagnostics[0].code,reason);assert.equal(value(r).value,99);
+   assert.equal(r.metrics.calls,1);assert.equal(r.steps.at(-2).functionEvent,'return');
+   assert(!r.steps.some(s=>s.functionEvent==='return-assign'));
+ });
+}
 const tooLarge='4'+'0'.repeat(38)+'.0';
 for(const [stage,options,reason] of [
  ['argument',{args:tooLarge},'ARGUMENT_VALUE'],
@@ -105,6 +132,31 @@ async function begin(code=EXAM05,input=''){
 }
 async function accept(){await p.locator('.function-assist-accept').click();await settle();return p.evaluate(()=>structuredClone(functionAssistResult));}
 async function goStep(index){return p.evaluate(index=>{activeStep=index;renderStep();return {index:activeStep,text:flow.innerText,step:structuredClone(currentSteps[index]),boxes:[...document.querySelectorAll('[data-variable-key]')].map(e=>({key:e.dataset.variableKey,type:e.dataset.variableType,text:e.innerText}))};},index);}
+await test('3C','single call, cast, old target read and one final write',async()=>{
+ const expr='answer-(int)(measure(source)*2.5)+0.75';
+ await begin(withRhs(expr));const r=await accept();
+ assert.equal(r.output,'91');assert.equal(r.metrics.calls,1);
+ const i=r.steps.findIndex(s=>s.functionEvent==='return-assign');
+ assert.equal(r.steps[i-1].returnValue,3.5);
+ assert.equal(r.steps[i].rhs.value,91.75);assert.equal(r.steps[i].storedValue,91);
+ assert.equal(r.steps[i].castConversions[0].targetValue,8);
+ const trace=()=>p.evaluate(()=>{
+   const record=LiteFunctionTrace.parse(JSON.stringify(getCurrentFunctionTrace()));
+   return LiteFunctionTrace.project(record,{table:'calls'}).rows;
+ });
+ const rows=await trace();assert.equal(rows.length,1);
+ assert.equal(rows[0].expression,expr);assert.deepEqual(rows[0].returning.converted,['float',3.5]);
+ assert.deepEqual(rows[0].restore.rhs,['double',91.75]);
+ assert.equal(rows[0].restore.write.before.value,99);assert.equal(rows[0].restore.write.after.value,91);
+ await p.locator('.result-flow-button').click();
+ for(const pos of [i,i-1,i]){
+   const v=await goStep(pos);
+   const box=v.boxes.find(b=>b.key==='main:answer');
+   assert(box.text.includes(pos===i?'91':'99'));
+   if(pos===i)assert(v.text.includes('戻り値：float 3.5 → 右辺 '+expr+'：double 91.75 → answer：int 91'));
+ }
+ assert.deepEqual(await trace(),rows);
+});
 await test('3C','float rounding across frames, FLOW, STEP and trace',async()=>{
  // Halfway between consecutive binary32 values at 2^24 rounds to the even one.
  const code=program({rt:'float',pt:['float'],args:'16777217.0',target:'int',

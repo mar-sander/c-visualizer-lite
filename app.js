@@ -2756,7 +2756,7 @@ const renderFunctionAssistStep = function(step){
     declare:'変数を用意します。', call:`${step.calleeName || 'サブ関数'} を呼び出します。`,
     arguments:'引数の値を、呼び出された関数の変数に渡します。', assign:'値を計算して変数に保存します。',
     return:`${step.returnValue ?? ''} を呼出元に返します。`,
-    'return-assign':`mainに復帰し、戻り値を ${step.target || '変数'} に保存します。`,
+    'return-assign':step.rhs ? 'mainに復帰し、右辺全体の計算結果を保存します。' : `mainに復帰し、戻り値を ${step.target || '変数'} に保存します。`,
     printf:'標準出力に表示します。', 'program-end':'mainの処理を終了します。',
     scanf:`入力された整数 ${step.scanfInput?.inputDisplay || ''} を ${step.scanfInput?.target || ''} に保存します。`,
     'input-wait':'次の入力を待っています。',
@@ -2781,7 +2781,8 @@ const renderFunctionAssistStep = function(step){
     detail.append(element('p', '', `return ${step.returnExpression.expression}：${step.returnExpression.type} ${step.returnExpression.display} → 戻り値：${step.returnType} ${step.returnDisplay}`));
   }
   if(step.functionEvent === 'return-assign' && step.targetType){
-    detail.append(element('p', '', `戻り値：${step.returnType} ${step.returnDisplay} → ${step.target}：${step.targetType} ${step.storedDisplay}`));
+    const rhs = step.rhs ? ` → 右辺 ${step.rhs.expression}：${step.rhs.type} ${step.rhs.display}` : '';
+    detail.append(element('p', '', `戻り値：${step.returnType} ${step.returnDisplay}${rhs} → ${step.target}：${step.targetType} ${step.storedDisplay}`));
   }
   if(step.branchDecision?.comparison){
     const comparison = step.branchDecision.comparison;
