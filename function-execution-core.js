@@ -430,26 +430,44 @@ const FunctionExecutionCore = (() => {
         const text=masked.slice(begin,end).trim(),node=nodeAt(begin,end);
         const calls = catalog.calls.filter(c => c.range.start.offset >= node.start && c.range.end.offset <= node.end);
         if(calls.length){
-          const call = calls[0];
-          if(fn.name !== 'main' || calls.length !== 1 || !(call.directMainAssignment || call.expressionRange)) fault('CALL_CONTEXT','main直下のスカラー代入の右辺に呼出を1個だけ置けます。',node,'validation');
-          const callee = catalog.functions.find(f => f.name === call.callee);
-          node.kind='call';node.call=call;node.callee=callee;
-          node.arguments=call.arguments.map(arg => masked.slice(arg.range.start.offset,arg.range.end.offset).trim());
-          if(depth) fault('CALL_CONTEXT','関数呼出はmain直下に置いてください。',node,'validation');
-          for(const expr of node.arguments) checkExpression(expr,node);
-          if(call.expressionRange){
-            // Preserve lexical boundaries. No synthetic C, variable or literal.
-            const {start,end}=call.expressionRange;
+          const {assignmentTarget,expressionRange}=calls[0];
+          if(fn.name!=='main' || depth || !(expressionRange || calls.length===1 && calls[0].directMainAssignment)){
+            fault('CALL_CONTEXT','関数呼出はmain直下のスカラー代入の右辺に置いてください。',node,'validation');
+          }
+          node.kind='call';node.target=assignmentTarget;
+          const sites=calls.map((call,i)=>{
+            const callee=catalog.functions.find(f=>f.name===call.callee);
+            const args=call.arguments.map(arg=>masked.slice(arg.range.start.offset,arg.range.end.offset).trim());
+            for(const expr of args) checkExpression(expr,node);
+            return {callee,args,index:i+1,count:calls.length,range:call.range};
+          });
+          if(expressionRange){
+            // Each catalogued call occupies one factor in the arithmetic plan.
+            // Resolution happens only when the evaluator reaches that factor.
+            const {start,end}=expressionRange;
             node.expr=masked.slice(start.offset,end.offset);
-            const left=tokenizeExpression(masked.slice(start.offset,call.range.start.offset));
-            const right=tokenizeExpression(masked.slice(call.range.end.offset,end.offset));
-            const plan={ok:true,tokens:[...left.tokens,call.callee,...right.tokens],
-              callIndex:left.tokens.length,returnType:callee.descriptor.returnType};
-            if(!left.ok || !right.ok || !inspectExpressionParts(node.expr,false,false,plan)){
+            const plan={ok:true,tokens:[],callSites:new Map()};
+            let cursor=start.offset;
+            function appendUntil(offset){
+              const part=tokenizeExpression(masked.slice(cursor,offset));
+              if(!part.ok) fault('EXPRESSION_SYNTAX',part.error,node,'validation');
+              plan.tokens.push(...part.tokens);
+            }
+            for(const site of sites){
+              if(site.range.start.offset<cursor || site.range.end.offset>end.offset){
+                fault('CALL_CONTEXT','呼出の入れ子は使えません。',node,'validation');
+              }
+              appendUntil(site.range.start.offset);
+              plan.callSites.set(plan.tokens.length,site);
+              plan.tokens.push(site.callee.name);
+              cursor=site.range.end.offset;
+            }
+            appendUntil(end.offset);
+            if(!inspectExpressionParts(node.expr,false,false,plan)){
               fault('EXPRESSION_SYNTAX','呼出を含む右辺の式を確認してください。',node,'validation');
             }
             node.plan=plan;
-          }
+          }else node.direct=sites[0];
           return node;
         }
         const multiple = parseMultipleScalarDeclaration(text), single = matchScalarDeclaration(text);
@@ -528,15 +546,15 @@ const FunctionExecutionCore = (() => {
     function tick(statement){
       if(++statementsExecuted > limits.steps) fault('EXECUTION_LIMIT','実行文数が開発用上限を超えています。',statement,'runtime',true);
     }
-    function invoke(statement, bodies){
-      const target=statement.call.assignmentTarget,fn=statement.callee;
+    function invoke(statement, bodies, site){
+      const target=statement.target,fn=site.callee;
       if(!hasOwnSymbol(main.state.variables,target)||!FUNCTION_TYPES.has(executionScalarType(main.state,target))) fault('CALL_TARGET','戻り値の代入先は宣言済みint/float/doubleスカラーが必要です。',statement);
       const signature=fn.descriptor,parameters=fn.definitions[0].parameters;
       if(!signature || !FUNCTION_TYPES.has(signature.returnType) || !Array.isArray(signature.parameterTypes) ||
         signature.parameterTypes.length>4 || signature.parameterTypes.length!==parameters.length ||
         signature.parameterTypes.some((type,i)=>!FUNCTION_TYPES.has(type)||type!==parameters[i].type)) fault('FUNCTION_SIGNATURE','関数署名descriptorの整合を確認できません。',statement,'validation');
-      if(statement.arguments.length!==signature.parameterTypes.length) fault('ARGUMENT_COUNT','実引数の個数が関数署名と一致しません。',statement);
-      const bindings=statement.arguments.map((expr,i) => {
+      if(site.args.length!==signature.parameterTypes.length) fault('ARGUMENT_COUNT','実引数の個数が関数署名と一致しません。',statement);
+      const bindings=site.args.map((expr,i) => {
         if(!containsExplicitCastCandidate(expr) && !/^[A-Za-z_]\w*$/.test(expr)&&!/^(?:[+-]\s*)?(?:\d+\.\d*|\.\d+|\d+)$/.test(expr)) fault('ARGUMENT_FORM','実引数にはスカラー名、10進数リテラル、対応するキャスト式を使えます。',statement);
         const result=expressionValue(expr,main,statement,false);
         if(!FUNCTION_TYPES.has(result.type)) fault('ARGUMENT_TYPE','実引数はint/float/double型だけです。',statement);
@@ -546,7 +564,9 @@ const FunctionExecutionCore = (() => {
       });
       if(callCount>=limits.calls) fault('CALL_LIMIT','関数呼出数が開発用上限に達しました。',statement,'runtime',true);
       const callId=++callCount;
-      emit('call',statement,{callId,calleeName:fn.name,argumentBindings:bindings.map(b=>({...b})),
+      emit('call',statement,{callId,calleeName:fn.name,
+        ...(site.count>1 ? {operand:{index:site.index,count:site.count}} : {}),
+        argumentBindings:bindings.map(b=>({...b})),
         ...expressionMetadata({castConversions:bindings.flatMap(b=>b.castConversions||[]),mathCalls:bindings.flatMap(b=>b.mathCalls||[])})},
         undefined,trace?{target,returnType:signature.returnType,expression:statement.expr}:undefined);
       const callee = {functionName:fn.name,scopeId:fn.name+'#'+callId,callId,callLineNo:statement.lineNo,state:createMainExecutionState()};
@@ -564,23 +584,32 @@ const FunctionExecutionCore = (() => {
         returnDisplay:displayScalarValue(control.value,control.type),
         returnExpression:{expression:node.expr,type:result.type,value:result.value,display:displayScalarValue(result.value,result.type)},
         ...expressionMetadata(result)});
-      return {ok:true,...control,callId,readable:fn.name};
+      return {ok:true,...control,callId,calleeName:fn.name,readable:fn.name};
     }
     function call(statement,bodies){
-      const target=statement.call.assignmentTarget,fn=statement.callee;
+      const target=statement.target;
       let returned;
-      const resolveCall=()=>returned=invoke(statement,bodies);
+      function resolveCall(site){
+        returned=invoke(statement,bodies,site);
+        if(returned.ok && site.index<site.count){
+          // Leave the callee without writing the caller's target.
+          emit('return-resume',statement,{callId:returned.callId,calleeName:site.callee.name,
+            returnType:returned.type,returnValue:returned.value,
+            returnDisplay:displayScalarValue(returned.value,returned.type)},{frame:main});
+        }
+        return returned;
+      }
       const rhs=statement.plan
         ? evaluateArithmeticExpression(statement.expr,main.state.variables,null,main.state.variableTypes,
             {...statement.plan,resolveCall})
-        : resolveCall();
+        : resolveCall(statement.direct);
       if(returned?.kind==='waiting-input') return returned;
       if(!rhs.ok) fault('EXPRESSION_VALUE',rhs.error,statement);
       const {callId}=returned;
       // 既存の診断優先順を維持し、呼出元の予算を格納先変換より先に確認する。
       recordCapacity(statement,main,0,output.length);
       const write = prepareWrite(main,target,rhs.value,statement);
-      emit('return-assign',statement,{callId,calleeName:fn.name,target,
+      emit('return-assign',statement,{callId,calleeName:returned.calleeName,target,
         returnValue:returned.value,returnType:returned.type,returnDisplay:displayScalarValue(returned.value,returned.type),
         ...(statement.plan ? {rhs:{expression:statement.expr,type:rhs.type,value:rhs.value,
           display:displayScalarValue(rhs.value,rhs.type)},...expressionMetadata(rhs)} : {}),

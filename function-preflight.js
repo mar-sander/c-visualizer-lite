@@ -296,7 +296,7 @@ const FunctionPreflight = (() => {
     for(let i=0;i<tokens.length;i++)if(identifier(i) && MATH_NAMES.has(value(i)) && value(i+1)!=='('){
       diagnose('MATH_NAME_COLLISION','数学組込名を変数・関数値として使う形は未対応です。',tokens[i].range,'UNSUPPORTED');
     }
-    // 式内に置けるのは、外部への入出力を伴わない単一の呼出だけ。
+    // 式内に置けるのは、外部への入出力を伴わない呼出だけ。
     // 再帰・別関数呼出・グローバル状態は既存の構造検査で拒否する。
     const withIO = new Set();
     for(const {fn,open,close} of bodies){
@@ -319,15 +319,21 @@ const FunctionPreflight = (() => {
         if(fn.name!=='main' || enclosingCurly(index)!==open || !identifier(start) ||
            value(start+1)!=='=' || index<start+2 || withIO.has(value(index))) return null;
         const first=start+2;
-        let end=first, depth=0;
+        let end=first, depth=0, operandEnd=-1;
         for(;end<close && value(end)!==';';end++){
           const t=value(end);
           if(end-first>=256 || tokens[end].range.end.offset-tokens[first].range.start.offset>2048) return null;
           if(t==='(' && ++depth>32) return null;
           if(t===')') depth--;
-          if(end>=index && end<=callEnd) continue;
+          // Arguments are validated separately. Count every token and level,
+          // including commas and casts inside other independent operands.
+          if(end<=operandEnd) continue;
           if(identifier(end)){
-            if(value(end+1)==='(' || RESERVED_NAMES.has(t) && !FUNCTION_TYPES.has(t)) return null;
+            if(value(end+1)==='('){
+              if(!byName.has(t) || withIO.has(t) || t==='main') return null;
+              operandEnd=pairs.get(end+1);
+              if(end<index && index<operandEnd) return null; // nested call
+            }else if(RESERVED_NAMES.has(t) && !FUNCTION_TYPES.has(t)) return null;
           }else if(tokens[end].kind==='punctuation' && !'()+-*/%'.includes(t)) return null;
         }
         if(end<=callEnd || end===close || depth!==0 || parents[end]!==open) return null;
@@ -525,7 +531,7 @@ const FunctionPreflight = (() => {
           if(!declared || !FUNCTION_TYPES.has(declared.type) || !declared.scalar) diagnose('ASSIGNMENT_TARGET_UNSUPPORTED', '呼出結果の代入先は、main直下で先に宣言されたint/float/doubleスカラーに限定します。', call.range, 'UNSUPPORTED');
           else if(rhs) call.expressionRange=rhs;
           else call.directMainAssignment = true;
-        }else diagnose(fn.name === callee ? 'RECURSION_UNSUPPORTED' : fn.name !== 'main' ? 'SUBFUNCTION_CALL_UNSUPPORTED' : 'CALL_CONTEXT_UNSUPPORTED', '呼出はmain直下のスカラー代入の右辺に1個だけ置けます。式中では入出力を伴う関数は使えません。', call.range, 'UNSUPPORTED');
+        }else diagnose(fn.name === callee ? 'RECURSION_UNSUPPORTED' : fn.name !== 'main' ? 'SUBFUNCTION_CALL_UNSUPPORTED' : 'CALL_CONTEXT_UNSUPPORTED', '呼出はmain直下のスカラー代入の右辺に置いてください。式中の入出力、入れ子の呼出や副作用を伴う式は使えません。', call.range, 'UNSUPPORTED');
         for(const [a, b] of args){
           const expr=expressionSource(a,b);
           const castArgument=typeof containsExplicitCastCandidate==='function' && containsExplicitCastCandidate(expr) &&

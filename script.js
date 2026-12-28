@@ -1471,7 +1471,8 @@ function evaluateArithmeticExpression(expr, variables, resolveArrayAccess = null
     const token = consume();
     if(token === undefined) return { ok:false, error:'式が途中で終わっています。' };
     // Only evaluation invokes the catalogued call, at its operand position.
-    if(plan?.callIndex===pos-1) return plan.resolveCall();
+    const site=plan?.callSites?.get(pos-1);
+    if(site) return plan.resolveCall(site);
     if(SafeMathBuiltins.isName(token) && peek()==='('){
       if(mathDepth>=SafeMathBuiltins.limits.nesting || ++mathCallCount>SafeMathBuiltins.limits.callsPerExpression) return {ok:false,error:'数学関数は1式16呼出・入れ子4段までです。'};
       consume();const argumentStart=pos;mathDepth++;
@@ -1705,7 +1706,8 @@ function inspectExpressionParts(expression, allowArrays, requireInteger, plan = 
     }
     function factorValue(){
       const token = tokens[position++];
-      if(plan?.callIndex===position-1) return plan.returnType;
+      const site=plan?.callSites?.get(position-1);
+      if(site) return site.callee.descriptor.returnType;
       if(token === '!') return factor() ? 'int' : null;
       if(token === '+' || token === '-') return factor();
       if(SafeMathBuiltins.isName(token) && tokens[position]==='('){

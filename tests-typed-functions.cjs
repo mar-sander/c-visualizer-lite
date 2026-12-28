@@ -76,7 +76,12 @@ await test('3B','float scalar passed to double parameter',async()=>{
 const withRhs=(expr,options={})=>program({pt:['float'],rt:'float',target:'int',
  before:'float source=2.5;',args:'source',body:'return p0+1;',...options})
  .replace('answer=measure(source);','answer='+expr+';');
-for(const expr of ['measure(source)+measure(source)','source++ + measure(source)',
+await test('3B','same function twice with one caller write',async()=>{
+ const r=await core(withRhs('measure(source)+measure(source)'));
+ assert(r.ok);assert.equal(value(r).value,7);assert.equal(r.metrics.calls,2);
+ assert.equal(r.steps.filter(s=>s.functionEvent==='return-assign').length,1);
+});
+for(const expr of ['measure(source)+measure(source++)','source++ + measure(source)',
  'measure(source)+(source=0)','measure(source)+','measure(source)&&source']){
  await test('3B','reject before execution '+expr,async()=>{
    const r=await core(withRhs(expr));assert.equal(r.status,'error');
@@ -101,6 +106,24 @@ for(const [expr,reason] of [['measure(source)/0','EXPRESSION_VALUE'],
  });
 }
 const tooLarge='4'+'0'.repeat(38)+'.0';
+for(const [expr,reason,calls] of [
+ ['measure(source)+measure('+tooLarge+')','ARGUMENT_VALUE',1],
+ ['measure(source)/0+measure(source)','EXPRESSION_VALUE',1],
+ ['measure(source)+measure(1)/0','EXPRESSION_VALUE',2]
+])await test('3B','unfinished multi-call RHS '+expr,async()=>{
+ const r=await core(withRhs(expr));
+ assert.equal(r.diagnostics[0].code,reason);assert.equal(r.metrics.calls,calls);
+ assert.equal(value(r).value,99);assert(!r.steps.some(s=>s.functionEvent==='return-assign'));
+});
+await test('3B','call limit inside a multi-call RHS',async()=>{
+ const code=withRhs('measure(source)+measure(source)').replace('answer=measure(source)+',
+   'answer=measure(7);\n'.repeat(99)+'answer=measure(source)+');
+ const r=await core(code);
+ assert.equal(r.status,'safety-stop');assert.equal(r.diagnostics[0].code,'CALL_LIMIT');
+ assert.equal(r.metrics.calls,100);assert.equal(value(r).value,8);
+ assert.equal(r.steps.at(-2).functionEvent,'return-resume');
+ assert.equal(r.steps.filter(s=>s.functionEvent==='return-assign').length,99);
+});
 for(const [stage,options,reason] of [
  ['argument',{args:tooLarge},'ARGUMENT_VALUE'],
  ['local',{body:'float part='+tooLarge+';\nreturn part;'},'VALUE_RANGE'],
@@ -132,6 +155,38 @@ async function begin(code=EXAM05,input=''){
 }
 async function accept(){await p.locator('.function-assist-accept').click();await settle();return p.evaluate(()=>structuredClone(functionAssistResult));}
 async function goStep(index){return p.evaluate(index=>{activeStep=index;renderStep();return {index:activeStep,text:flow.innerText,step:structuredClone(currentSteps[index]),boxes:[...document.querySelectorAll('[data-variable-key]')].map(e=>({key:e.dataset.variableKey,type:e.dataset.variableType,text:e.innerText}))};},index);}
+await test('3C','mixed calls, distinct frames and replay without evaluation',async()=>{
+ const expr='(int)(measure(source)*offset(2,source)-measure(1))+answer';
+ const code='double offset(int n,float a){return n+a;}\n'+
+   withRhs(expr,{body:'float temp=p0+1;\nreturn temp;'});
+ await begin(code);const r=await accept();assert(r.ok);assert.equal(r.output,'112');
+ const trace=()=>p.evaluate(()=>{
+   const record=LiteFunctionTrace.parse(JSON.stringify(getCurrentFunctionTrace()));
+   return LiteFunctionTrace.project(record,{table:'calls',columns:['measure#1:temp','measure#3:temp']}).rows;
+ });
+ const rows=await trace();
+ assert.deepEqual(rows.map(c=>c.scopeId),['measure#1','offset#2','measure#3']);
+ assert.deepEqual(rows.map(c=>c.returning.converted),[['float',3.5],['double',4.5],['float',2]]);
+ assert.equal(rows[0].final['measure#1:temp'].value,3.5);
+ assert.equal(rows[2].final['measure#3:temp'].value,2);
+ assert.deepEqual(rows.map(c=>c.restore.write?.after.value),[undefined,undefined,112]);
+ assert.equal(rows[2].restore.write.before.value,99);
+ await p.locator('.result-flow-button').click();
+ await p.evaluate(()=>{
+   window.evaluations=0;
+   const original=window.evaluateArithmeticExpression;
+   window.evaluateArithmeticExpression=(...args)=>{window.evaluations++;return original(...args);};
+ });
+ const middle=r.steps.findIndex(s=>s.functionEvent==='return-resume');
+ const end=r.steps.findIndex(s=>s.functionEvent==='return-assign');
+ for(const i of [middle,middle+1,end,middle,end]){
+   const view=await goStep(i);
+   assert(view.boxes.find(b=>b.key==='main:answer').text.includes(i===end?'112':'99'));
+   if(i===middle){assert(view.text.includes('計算を続けます'));assert.equal(view.step.scopesAtStep.length,1);}
+   if(i===middle+1)assert(view.text.includes('呼出順は規定されていません'));
+ }
+ assert.deepEqual(await trace(),rows);assert.equal(await p.evaluate(()=>window.evaluations),0);
+});
 await test('3C','single call, cast, old target read and one final write',async()=>{
  const expr='answer-(int)(measure(source)*2.5)+0.75';
  await begin(withRhs(expr));const r=await accept();
