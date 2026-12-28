@@ -3,6 +3,7 @@
 // use script.js helpers. This module never runs user C as JavaScript.
 const FunctionExecutionCore = (() => {
   'use strict';
+  const FUNCTION_TYPES = new Set(['int','float','double']);
   const limits = Object.freeze({sourceCharacters:60000, statements:2000, calls:100,
     steps:5000, variablesPerFrame:128, identifierCharacters:128,
     expressionCharacters:2048, expressionTokens:256, expressionDepth:32,
@@ -430,7 +431,7 @@ const FunctionExecutionCore = (() => {
         const calls = catalog.calls.filter(c => c.range.start.offset >= node.start && c.range.end.offset <= node.end);
         if(calls.length){
           const call = calls[0];
-          if(fn.name !== 'main' || calls.length !== 1 || !call.directMainAssignment) fault('CALL_CONTEXT','main直下のint/double変数への単純な呼出代入だけを扱います。',node,'validation');
+          if(fn.name !== 'main' || calls.length !== 1 || !call.directMainAssignment) fault('CALL_CONTEXT','main直下のint/float/double変数への単純な呼出代入だけを扱います。',node,'validation');
           const callee = catalog.functions.find(f => f.name === call.callee);
           node.kind='call';node.call=call;node.callee=callee;
           node.arguments=call.arguments.map(arg => masked.slice(arg.range.start.offset,arg.range.end.offset).trim());
@@ -444,7 +445,7 @@ const FunctionExecutionCore = (() => {
           if(multiple.matched && !multiple.ok) fault('DECLARATION_SYNTAX',multiple.message,node,'validation');
           node.kind='declare';node.type=multiple.matched ? multiple.type : single[1];
           node.declarators=multiple.matched ? multiple.declarators : [{name:single[2],expr:single[3]}];
-          if(fn.name !== 'main' && !['int','double'].includes(node.type)) fault('LOCAL_TYPE','サブ関数の局所宣言はint/doubleだけです。',node,'validation');
+          if(fn.name !== 'main' && !FUNCTION_TYPES.has(node.type)) fault('LOCAL_TYPE','サブ関数の局所宣言はint/float/doubleだけです。',node,'validation');
           for(const item of node.declarators){checkedName(item.name,node);if(names.has(item.name)) fault('DUPLICATE_LOCAL','仮引数または局所変数の名前が重複しています。',node,'validation');names.add(item.name);if(item.expr !== undefined) checkExpression(item.expr,node);}
         }else if(/^return\b/.test(text)){
           const match=text.match(/^return\s+([\s\S]+);$/);
@@ -516,16 +517,16 @@ const FunctionExecutionCore = (() => {
     }
     function call(statement, bodies){
       const target=statement.call.assignmentTarget,fn=statement.callee;
-      if(!hasOwnSymbol(main.state.variables,target)||!['int','float','double'].includes(executionScalarType(main.state,target))) fault('CALL_TARGET','戻り値の代入先は宣言済みint/doubleスカラーが必要です。',statement);
+      if(!hasOwnSymbol(main.state.variables,target)||!FUNCTION_TYPES.has(executionScalarType(main.state,target))) fault('CALL_TARGET','戻り値の代入先は宣言済みint/float/doubleスカラーが必要です。',statement);
       const signature=fn.descriptor,parameters=fn.definitions[0].parameters;
-      if(!signature || !['int','float','double'].includes(signature.returnType) || !Array.isArray(signature.parameterTypes) ||
+      if(!signature || !FUNCTION_TYPES.has(signature.returnType) || !Array.isArray(signature.parameterTypes) ||
         signature.parameterTypes.length>4 || signature.parameterTypes.length!==parameters.length ||
-        signature.parameterTypes.some((type,i)=>!['int','double'].includes(type)||type!==parameters[i].type)) fault('FUNCTION_SIGNATURE','関数署名descriptorの整合を確認できません。',statement,'validation');
+        signature.parameterTypes.some((type,i)=>!FUNCTION_TYPES.has(type)||type!==parameters[i].type)) fault('FUNCTION_SIGNATURE','関数署名descriptorの整合を確認できません。',statement,'validation');
       if(statement.arguments.length!==signature.parameterTypes.length) fault('ARGUMENT_COUNT','実引数の個数が関数署名と一致しません。',statement);
       const bindings=statement.arguments.map((expr,i) => {
-        if(!containsExplicitCastCandidate(expr) && !/^[A-Za-z_]\w*$/.test(expr)&&!/^(?:[+-]\s*)?(?:\d+\.\d*|\.\d+|\d+)$/.test(expr)) fault('ARGUMENT_FORM','実引数はint/doubleスカラーまたは10進整数/小数リテラルだけです。',statement);
+        if(!containsExplicitCastCandidate(expr) && !/^[A-Za-z_]\w*$/.test(expr)&&!/^(?:[+-]\s*)?(?:\d+\.\d*|\.\d+|\d+)$/.test(expr)) fault('ARGUMENT_FORM','実引数にはスカラー名、10進数リテラル、対応するキャスト式を使えます。',statement);
         const result=expressionValue(expr,main,statement,false);
-        if(!['int','double'].includes(result.type) && !(result.type==='float' && containsExplicitCastCandidate(expr))) fault('ARGUMENT_TYPE','実引数はint/double型だけです。',statement);
+        if(!FUNCTION_TYPES.has(result.type)) fault('ARGUMENT_TYPE','実引数はint/float/double型だけです。',statement);
         const type=signature.parameterTypes[i],converted=convertScalarValue(result.value,type);
         if(!converted.ok)fault('ARGUMENT_VALUE',converted.error,statement);
         return {expression:expr,sourceType:result.type,sourceValue:result.value,sourceDisplay:displayScalarValue(result.value,result.type),parameterName:parameters[i].name,parameterType:type,value:converted.value,display:displayScalarValue(converted.value,type),...expressionMetadata(result)};

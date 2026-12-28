@@ -19,8 +19,7 @@ const LiteFunctionTrace = (() => {
   const FRAME_CELLS = 128;
   const TABLE_CELLS = 200000;
   const TYPES = ['int','char','float','double'];
-  const SIGNATURE = ['int','double'];
-  const RETURNS = ['int','float','double'];
+  const FUNCTION_TYPES = ['int','float','double'];
   const INPUT = {int:'%d',char:'%c',float:'%f',double:'%lf'};
   const IDENTITY = ['runId','revision','codeGeneration','inputGeneration'];
   const EXTRA = Object.freeze({
@@ -254,12 +253,12 @@ const LiteFunctionTrace = (() => {
         const c=e.call;
         if(!shape(c,['id','callee','scopeId','target','returnType','bindings']) || c.id!==nextCall++ || !int(c.id,1,100) ||
           !name(c.callee) || c.callee==='main' || c.scopeId!==c.callee+'#'+c.id || !name(c.target) ||
-          !RETURNS.includes(c.returnType) || !RETURNS.includes(main.get('main:'+c.target)?.type) ||
+          !FUNCTION_TYPES.includes(c.returnType) || !FUNCTION_TYPES.includes(main.get('main:'+c.target)?.type) ||
           !Array.isArray(c.bindings) || c.bindings.length>4) invalid('call identity');
         const parameters=new Set();
         for(const b of c.bindings){
           if(!shape(b,['expression','source','parameter','bound']) || !text(b.expression,2048) || !b.expression ||
-            !typed(b.source,RETURNS) || !typed(b.bound,SIGNATURE) || !name(b.parameter) || parameters.has(b.parameter) ||
+            !typed(b.source,FUNCTION_TYPES) || !typed(b.bound,FUNCTION_TYPES) || !name(b.parameter) || parameters.has(b.parameter) ||
             !Object.is(converted(b.source,b.bound[0]),unpack(b.bound[1]))) invalid('argument conversion');
           if(name(b.expression)){
             if(!matchesVariable(main,'main:'+b.expression,b.source)) invalid('argument source');
@@ -283,7 +282,7 @@ const LiteFunctionTrace = (() => {
         let changed=0;
         for(const [i,w] of e.writes.entries()){
           if(!shape(w,['id','type','before','after']) || typeof w.id!=='string' || !w.id.startsWith(active+':') ||
-            !name(w.id.slice(active.length+1)) || !(active==='main'?TYPES:SIGNATURE).includes(w.type) ||
+            !name(w.id.slice(active.length+1)) || !(active==='main'?TYPES:FUNCTION_TYPES).includes(w.type) ||
             !validCell(w.before,w.type,['absent','uninitialized','value']) ||
             !validCell(w.after,w.type,flow==='declare'?['uninitialized','value']:['value'])) invalid('typed write');
           const old=frame.get(w.id);
@@ -293,7 +292,7 @@ const LiteFunctionTrace = (() => {
             if(w.id!==active+':'+b.parameter || w.type!==b.bound[0] ||
               !Object.is(unpack(w.after.value),unpack(b.bound[1]))) invalid('parameter write');
           }
-          if(flow==='return-assign' && (w.id!=='main:'+call.target || !RETURNS.includes(w.type) ||
+          if(flow==='return-assign' && (w.id!=='main:'+call.target || !FUNCTION_TYPES.includes(w.type) ||
             !Object.is(unpack(w.after.value),converted(call.returned,w.type)))) invalid('caller conversion');
           if(!same(w.before,w.after)){
             const d=e.delta[changed++];
@@ -323,7 +322,7 @@ const LiteFunctionTrace = (() => {
       if(flow==='return'){
         const r=e.returning;
         if(!call || active==='main' || !shape(r,['expression','source','converted']) || !text(r.expression,2048) ||
-          !typed(r.source) || !typed(r.converted,RETURNS) || r.converted[0]!==call.returnType ||
+          !typed(r.source) || !typed(r.converted,FUNCTION_TYPES) || r.converted[0]!==call.returnType ||
           !Object.is(converted(r.source,r.converted[0]),unpack(r.converted[1]))) invalid('callee return');
         if(name(r.expression) && !matchesVariable(frame,active+':'+r.expression,r.source))invalid('return source');
         call.phase='returned';call.returned=r.converted;

@@ -201,7 +201,7 @@ const FunctionPreflight = (() => {
       if(parts.length === 1 && raw(...parts[0]) === 'void') return [];
       return parts.map(([start, end]) => {
         const values = tokens.slice(start, end).map(item => item.value);
-        const simple = ['int','double'].includes(value(start)) && (end - start === 1 || (end - start === 2 && identifier(start + 1) && !RESERVED_NAMES.has(value(start + 1))));
+        const simple = FUNCTION_TYPES.has(value(start)) && (end - start === 1 || (end - start === 2 && identifier(start + 1) && !RESERVED_NAMES.has(value(start + 1))));
         const name = simple && end - start === 2 ? value(start + 1) : null;
         return { type:simple ? value(start) : values.join(' '), name, range:start < end ? tokenRange(start, end) : tokens[h.close].range, supported:simple };
       });
@@ -238,7 +238,7 @@ const FunctionPreflight = (() => {
       }else{
         if(BUILTINS.has(h.name)) diagnose('RESERVED_IO_NAME', 'printf・scanfをユーザー関数として宣言・定義する形は対応外です。', item.headerRange, 'UNSUPPORTED');
         if(!FUNCTION_TYPES.has(h.returnType) || params.length > MAX_PARAMETERS || (params.length === 0 && raw(h.open + 1,h.close) !== 'void') || params.some(param => !param.supported || (definition && !param.name))){
-          diagnose('FUNCTION_SIGNATURE_UNSUPPORTED', '戻り型はint/float/double、仮引数型はint/double、仮引数は0～4個（0個はvoid単独）、定義には仮引数名が必要です。', item.headerRange, 'UNSUPPORTED');
+          diagnose('FUNCTION_SIGNATURE_UNSUPPORTED', '戻り型・仮引数型はint/float/double、仮引数は0～4個（0個はvoid単独）、定義には仮引数名が必要です。', item.headerRange, 'UNSUPPORTED');
         }
       }
       return fn;
@@ -399,7 +399,7 @@ const FunctionPreflight = (() => {
               if(fn.name !== 'main' && value(a + 1) === '[') diagnose('SUBFUNCTION_ARRAY_UNSUPPORTED', 'サブ関数内の配列宣言は初期実行範囲外です。', tokens[a].range, 'UNSUPPORTED');
             }
             if(value(index + 1) === '*' || value(index + 1) === '(') diagnose('LOCAL_POINTER_UNSUPPORTED', 'ポインタまたは複雑な局所宣言は初期範囲外です。', tokens[index].range, 'UNSUPPORTED');
-            if(fn.name !== 'main' && !['int','double'].includes(ch)) diagnose('SUBFUNCTION_DECLARATION_UNSUPPORTED', 'サブ関数の局所宣言はint/doubleスカラーだけです。修飾子等を含む宣言は対応外です。', tokens[index].range, 'UNSUPPORTED');
+            if(fn.name !== 'main' && !FUNCTION_TYPES.has(ch)) diagnose('SUBFUNCTION_DECLARATION_UNSUPPORTED', 'サブ関数の局所宣言はint/float/doubleスカラーだけです。修飾子等を含む宣言は対応外です。', tokens[index].range, 'UNSUPPORTED');
           }
         }
         if(['if', 'else', 'return', 'for', 'while', 'switch', 'do'].includes(ch)){
@@ -495,7 +495,7 @@ const FunctionPreflight = (() => {
           const declared = locals.findLast(local => local.name === call.assignmentTarget && local.position < start && local.scope === open);
           if(!declared || !FUNCTION_TYPES.has(declared.type) || !declared.scalar) diagnose('ASSIGNMENT_TARGET_UNSUPPORTED', '呼出結果の代入先は、main直下で先に宣言されたint/float/doubleスカラーに限定します。', call.range, 'UNSUPPORTED');
           else call.directMainAssignment = true;
-        }else diagnose(fn.name === callee ? 'RECURSION_UNSUPPORTED' : fn.name !== 'main' ? 'SUBFUNCTION_CALL_UNSUPPORTED' : 'CALL_CONTEXT_UNSUPPORTED', '呼出はmain直下の既存int変数への単純な戻り値代入だけを初期対象にします。', call.range, 'UNSUPPORTED');
+        }else diagnose(fn.name === callee ? 'RECURSION_UNSUPPORTED' : fn.name !== 'main' ? 'SUBFUNCTION_CALL_UNSUPPORTED' : 'CALL_CONTEXT_UNSUPPORTED', '呼出はmain直下の既存int/float/double変数への単純な戻り値代入だけを初期対象にします。', call.range, 'UNSUPPORTED');
         for(const [a, b] of args){
           const expr=expressionSource(a,b);
           const castArgument=typeof containsExplicitCastCandidate==='function' && containsExplicitCastCandidate(expr) &&

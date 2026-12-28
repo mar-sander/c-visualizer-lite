@@ -64,9 +64,27 @@ for(const [name,code,phase] of [
  ['callee undeclared assignment',program({body:'foreign=2.0;\nreturn p0;'}),'runtime'],
  ['caller not visible in callee',program({before:'double foreign=2.0;',body:'return foreign;'}),'runtime'],
  ['callee array access',program({before:'printf("WRONG");',body:'return data[0];'}),'validation'],
- ['float scalar argument preserved refusal',program({before:'float source=2.5f;',args:'source'}),'runtime'],
+ ['argument uninitialized float',program({pt:['float'],before:'float source;',args:'source'}),'runtime'],
  ['char scalar argument preserved refusal',program({before:"char source='A';",args:'source'}),'runtime'],
 ])await test('3B','safe rejection '+name,async()=>{const r=await core(code);assert(!r.ok);assert.equal(r.status,'error');assert.equal(r.diagnostics[0].phase,phase);assert(!r.output.includes('WRONG'));const v=value(r);if(v)assert.equal(v.value,99);if(name.startsWith('argument ')||name.includes('scalar argument'))assert.equal(r.metrics.calls,0);return {diagnostics:r.diagnostics,metrics:r.metrics};});
+await test('3B','float scalar passed to double parameter',async()=>{
+ const r=await core(program({before:'float source=2.5f;',args:'source'}));
+ assert(r.ok);assert.equal(value(r).value,6.25);
+ const binding=r.steps.find(s=>s.functionEvent==='arguments').argumentBindings[0];
+ assert.equal(binding.sourceType,'float');assert.equal(binding.parameterType,'double');
+});
+const tooLarge='4'+'0'.repeat(38)+'.0';
+for(const [stage,options,reason] of [
+ ['argument',{args:tooLarge},'ARGUMENT_VALUE'],
+ ['local',{body:'float part='+tooLarge+';\nreturn part;'},'VALUE_RANGE'],
+ ['return',{rt:'float',body:'return '+tooLarge+';'},'RETURN_VALUE'],
+ ['assignment',{target:'float',body:'return '+tooLarge+';'},'VALUE_RANGE']
+])await test('3B','float overflow at '+stage,async()=>{
+ const r=await core(program({pt:['float'],...options}));
+ assert.equal(r.status,'error');assert.equal(r.diagnostics[0].code,reason);
+ assert.equal(r.metrics.calls,stage==='argument'?0:1);
+ assert.equal(value(r).value,99);assert(!r.steps.some(s=>s.functionEvent==='return-assign'));
+});
 await test('3B','unexecuted value fault after return remains unexecuted',async()=>{const r=await core(program({body:'return p0;\np0=1/0;'}));assert(r.ok);assert.equal(value(r).value,2.5);});
 for(const count of [100,101])await test('3B','call budget '+count,async()=>{const code='double f(void);\n'+main('double x=0.0;\n'+'x=f();\n'.repeat(count))+'double f(void){return 1.5;}';const r=await core(code);assert.equal(r.ok,count===100);assert.equal(r.metrics.calls,100);if(count===101){assert.equal(r.status,'safety-stop');assert.equal(r.diagnostics[0].code,'CALL_LIMIT');}return r.metrics;});
 for(const count of [128,129])await test('3B','frame budget '+count,async()=>{const code=program({body:'double '+Array.from({length:count-1},(_,i)=>'v'+i).join(',')+';\nreturn p0;'}),r=await core(code);assert.equal(r.ok,count===128);if(count===129)assert.equal(r.diagnostics[0].code,'VARIABLE_LIMIT');return r.metrics;});
@@ -87,6 +105,35 @@ async function begin(code=EXAM05,input=''){
 }
 async function accept(){await p.locator('.function-assist-accept').click();await settle();return p.evaluate(()=>structuredClone(functionAssistResult));}
 async function goStep(index){return p.evaluate(index=>{activeStep=index;renderStep();return {index:activeStep,text:flow.innerText,step:structuredClone(currentSteps[index]),boxes:[...document.querySelectorAll('[data-variable-key]')].map(e=>({key:e.dataset.variableKey,type:e.dataset.variableType,text:e.innerText}))};},index);}
+await test('3C','float rounding across frames, FLOW, STEP and trace',async()=>{
+ // Halfway between consecutive binary32 values at 2^24 rounds to the even one.
+ const code=program({rt:'float',pt:['float'],args:'16777217.0',target:'int',
+   before:'double p0=17;',body:'float part;\npart=p0+1.0;\nreturn part+1.0;'});
+ await begin(code);const r=await accept();assert(r.ok);assert.equal(r.output,'16777216');
+ assert.equal(value(r,'p0').value,17);assert(!value(r,'part'));
+ const readTrace=()=>p.evaluate(()=>{
+   const doc=LiteFunctionTrace.parse(JSON.stringify(getCurrentFunctionTrace()));
+   return LiteFunctionTrace.project(doc,{table:'calls',columns:['measure#1:p0','measure#1:part']}).rows;
+ });
+ const rows=await readTrace();assert.equal(rows.length,1);
+ const [row]=rows;assert.equal(row.status,'resumed');
+ assert.deepEqual(row.bindings[0].source,['double',16777217]);
+ assert.deepEqual(row.bindings[0].bound,['float',16777216]);
+ assert.deepEqual(row.final['measure#1:part'],{type:'float',state:'value',value:16777216});
+ assert.deepEqual(row.returning.source,['double',16777217]);
+ assert.deepEqual(row.returning.converted,['float',16777216]);
+ assert.equal(row.restore.write.type,'int');assert.equal(row.restore.write.after.value,16777216);
+ await p.locator('.result-flow-button').click();
+ for(const event of ['arguments','return','return-assign','return','arguments']){
+   const view=await goStep(r.steps.findIndex(s=>s.functionEvent===event));
+   const local=view.boxes.find(b=>b.key==='measure#1:part');
+   if(event==='return-assign'){assert(!local);continue;}
+   assert(view.text.includes('float'));
+   const box=event==='return'?local:view.boxes.find(b=>b.key==='measure#1:p0');
+   assert.equal(box.type,'float');assert(box.text.includes('16777216'));
+ }
+ assert.deepEqual(await readTrace(),rows);
+});
 for(const width of [390,900,1440])for(const renamed of [false,true])await test('3C','original/renamed typed FLOW and STEP roundtrip '+width+' '+renamed,async()=>{
  const code=renamed?EXAM05.replaceAll('square','tile').replaceAll('menseki','product').replace(/\ba\b/g,'edge').replace(/\bd\b/g,'side').replaceAll('area','result'):EXAM05;
  await p.setViewportSize({width,height:1100});await begin(code);const r=await accept();assert.equal(r.output,'面積=25.000000\n');assert(r.ok);const saved=JSON.stringify(r);await p.locator('.result-flow-button').click();const views=[];
