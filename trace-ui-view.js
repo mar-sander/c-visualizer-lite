@@ -223,7 +223,15 @@ const TraceTableView = (() => {
     }
 
     function show(index, initial=false){
-      const page=summarized ? model.summary(visit) : model.page(visit,index);
+      if(summarized){
+        draw(model.summary(visit),index,initial);
+        return;
+      }
+      const page=model.page(visit,index);
+      draw(page,index,initial);
+    }
+
+    function draw(page,index,initial){
       if(!page.rows.length) return;
       pageIndex=index;
       pagination.hidden=summarized;
