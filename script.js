@@ -1378,7 +1378,7 @@ function evaluateArithmeticExpression(expr, variables, resolveArrayAccess = null
 
   const shortCircuit = [];
   function parseExpression(level = 0){
-    if(!plan || level === CONDITION_LEVELS.length) return parseSum();
+    if(!plan?.ends || level === CONDITION_LEVELS.length) return parseSum();
     let left = parseExpression(level + 1);
     while(left.ok && CONDITION_LEVELS[level].includes(peek())){
       const operatorIndex = pos;
@@ -1463,13 +1463,16 @@ function evaluateArithmeticExpression(expr, variables, resolveArrayAccess = null
   }
 
   function parseFactor(){
-    if((hasCast || hasMath) && factorDepth >= EXPLICIT_CAST_LIMITS.depth) return {ok:false,error:(hasMath?'数学関数を含む式':'cast式')+'の括弧・単項演算の安全な深さ32を超えています。'};
+    if((hasCast || hasMath || plan?.ends) && factorDepth >= EXPLICIT_CAST_LIMITS.depth) return {ok:false,error:(hasMath?'数学関数を含む式':'cast式')+'の括弧・単項演算の安全な深さ32を超えています。'};
     factorDepth++;
     try{return parseFactorValue();}finally{factorDepth--;}
   }
   function parseFactorValue(){
     const token = consume();
     if(token === undefined) return { ok:false, error:'式が途中で終わっています。' };
+    // Only evaluation invokes the catalogued call, at its operand position.
+    const site=plan?.callSites?.get(pos-1);
+    if(site) return plan.resolveCall(site);
     if(SafeMathBuiltins.isName(token) && peek()==='('){
       if(mathDepth>=SafeMathBuiltins.limits.nesting || ++mathCallCount>SafeMathBuiltins.limits.callsPerExpression) return {ok:false,error:'数学関数は1式16呼出・入れ子4段までです。'};
       consume();const argumentStart=pos;mathDepth++;
@@ -1703,6 +1706,8 @@ function inspectExpressionParts(expression, allowArrays, requireInteger, plan = 
     }
     function factorValue(){
       const token = tokens[position++];
+      const site=plan?.callSites?.get(position-1);
+      if(site) return site.callee.descriptor.returnType;
       if(token === '!') return factor() ? 'int' : null;
       if(token === '+' || token === '-') return factor();
       if(SafeMathBuiltins.isName(token) && tokens[position]==='('){
@@ -1754,7 +1759,7 @@ function inspectExpressionParts(expression, allowArrays, requireInteger, plan = 
       return type;
     }
     function condition(level = 0){
-      if(!plan || level === CONDITION_LEVELS.length) return sum();
+      if(!plan?.ends || level === CONDITION_LEVELS.length) return sum();
       let type = condition(level + 1);
       while(type && CONDITION_LEVELS[level].includes(tokens[position])){
         const operatorIndex = position++;
@@ -2031,7 +2036,7 @@ function matchScalarDeclaration(text){
 }
 
 // 書式解析と書式化は既存の関数を使い、引数検査だけをそのまま抽出します。
-function evaluatePrintfArguments(parsedFormat, args, state, resolveArrayRead = null){
+function evaluatePrintfArguments(parsedFormat, args, state, resolveArrayRead = null, evaluateArg = null){
   const values = [];
   const results = [];
   let ok = true;
@@ -2045,7 +2050,7 @@ function evaluatePrintfArguments(parsedFormat, args, state, resolveArrayRead = n
 
   for(const [index, arg] of args.entries()){
     if(!ok) break;
-    const result = evaluateExpression(
+    const result = evaluateArg ? evaluateArg(arg,index) : evaluateExpression(
       arg,
       state.variables,
       resolveArrayRead,

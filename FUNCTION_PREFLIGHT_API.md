@@ -2,6 +2,8 @@
 
 L-EXAM3現在、この純粋APIは製品のFunction Assistルーティングと実行コアから参照します。API自身は実行・DOM・製品状態へのアクセスを行いません。以下のL-FUNC1/2に関する将来表現は歴史的説明です。
 
+**L-PAST3での現行注記**　下記の呼出形式と対象型に関する従来説明は各Stage当時のものです。現行ではint・float・doubleの仮引数と局所変数を扱います。呼出の `directMainAssignment` は従来の直接代入を指し、算術・キャストを含む代入式は `expressionRange`、初期化・printf引数・if／else if条件は `consumer` に範囲を保持します。現在の利用範囲と制限はREADMEを参照してください。構造検査だけで実行結果を保証せず、`readyForExecution` は引き続きfalseです。
+
 ## 利用方法
 
 Nodeでは追加パッケージ不要です。

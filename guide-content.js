@@ -175,7 +175,7 @@ int main(void){
   <li>char：文字型</li>
 </ul>
 <p>変数の宣言・初期化・代入を行うことができます。</p>
-<p>通常解析では、基本の宣言はmain関数直下に記述します。Function Assistのサブ関数内で宣言できる局所変数はint型とdouble型です。宣言した変数は、値を入れてから参照してください。</p>
+<p>通常解析では、基本の宣言はmain関数直下に記述します。Function Assistのサブ関数内で宣言できる局所変数はint型、float型、double型です。宣言した変数は、値を入れてから参照してください。</p>
 <p>記述例（抜粋）</p>
 <pre tabindex="0" aria-label="コード例"><code>int a = 3, b = 4;
 char c = 'A';</code></pre>
@@ -228,7 +228,7 @@ double x = sin(0.0);</code></pre>
 <p>%cによる入力では、対応する半角文字を1文字入力してください。</p>
 <p>数値は%d・%f・%lfを連続または半角空白区切りで最大16個指定できます（書式は128文字まで、先頭空白は対象外）。数値書式末尾の半角空白も文字数に含めます。Liteでは必要な値をINPUTで確定すると、末尾の空白による追加の待機はありません。標準Cでは非空白文字またはEOFまで待つことがあり、最初の非空白文字は後続の入力に残ります。例えば<code>scanf("%d %lf", &amp;n, &amp;x);</code>ではint型のnとdouble型のxに順番に入力します。%cは単独で使います。</p>
 <p>通常解析では<code>scanf("%d", &amp;a[i]);</code>で一次元int配列の要素に入力できます。添字は入力前に有効な範囲で決めておきます。要素自体にはまだ値がなくても構いません。スカラーと混在する場合も、すべての入力先を最初の代入前に決めます。入力した値を次の添字に使う場合は、scanfを2文に分けてください。</p>
-<p><strong>Function Assist</strong>　サブ関数内では宣言済みint型とdouble型の変数に入力できます。printfはmain関数とサブ関数直下で使えます。</p>
+<p><strong>Function Assist</strong>　サブ関数内では宣言済みint型、float型、double型の変数に、それぞれ%d、%f、%lfで入力できます。printfはmain関数とサブ関数直下で使えます。</p>
 <p>記述例（抜粋）</p>
 <pre tabindex="0" aria-label="コード例"><code>scanf("%d", &amp;n);
 printf("%4d\\n", n);</code></pre>
@@ -291,11 +291,11 @@ a[i + 1] = a[i] + 1;</code></pre>
 <summary>サブ関数<code class="guide-syntax-example">実引数 · 戻り値 · do-while</code></summary>
 <div class="guide-syntax-body">
 <p>Function Assistを使用することで、対応する形式のサブ関数を実行できます。</p>
-<p>仮引数はintまたはdouble、戻り値はint、float、doubleに対応します。</p>
+<p>仮引数・戻り値はint、float、doubleに対応します。</p>
 <p>仮引数は値のコピーです。例えば <code>while(x &gt; y){ x -= y; }</code> でxを変更しても、呼出元の変数は元の値のままです。while内でreturnするとその場で関数を終了します。ループに入らなくても値を返せるよう、ループの後にもreturnを書きます。サブ関数直下のprintfはその時点の値を表示します。途中でreturnした後の出力は実行されません。</p>
 <p>実引数には対応するスカラー名、10進リテラル、キャスト式を使えます。</p>
 <p>通常解析とは異なる制限があるため、「未対応構文・制限事項」も併せてご確認ください。</p>
-<p><strong>Function Assist</strong>　仮引数は0～4個で、引数なしは <code>(void)</code> を使います。main関数直下の宣言済みint型、float型、double型の変数で戻り値を受け取ります。</p>
+<p><strong>Function Assist</strong>　仮引数は0～4個で、引数なしは <code>(void)</code> を使います。main関数直下の宣言済みint型、float型、double型の変数で戻り値を受け取ります。複数の呼び出しを算術・キャスト式の中で使えます。main直下の単一スカラー変数の初期化と、mainのループ外のprintf引数・波括弧付きif／else if条件にも使えます。</p>
 <p>記述例（抜粋）</p>
 <pre tabindex="0" aria-label="コード例"><code>result = twice(n);</code></pre>
 </div>
@@ -326,8 +326,9 @@ a[i + 1] = a[i] + 1;</code></pre>
 <p>配列の宣言・参照・代入には、記述位置による制限があります。</p>
 <p>配列添字の中の更新や論理式は対象外です。</p>
 <h4>サブ関数の制限</h4>
-<p>論理式の対応は通常解析に限ります。</p>
-<p>Function Assistでは、main関数直下の変数に戻り値を代入する形式の関数呼び出しを使用します。</p>
+<p>Function Assistでは、単一変数の初期化、printf引数、波括弧付きif／else if条件のうち、ユーザー定義関数を含む対応式で !、&amp;&amp;、|| を使えます。短絡で飛ばす側も構文を検査し、その側の呼び出しは実行しません。</p>
+<p>式の一部として呼ぶ関数にはscanf・printfを置けません。実引数の更新、入れ子の呼び出し、ループの条件・本体でのユーザー定義関数呼び出し、複数変数をまとめて宣言する文での呼び出しも対象外です。</p>
+<p>Cで評価順が規定されない箇所では、STEPやFLOWの呼び出し順は可視化の一例です。評価順に依存するコードは対応範囲外です。</p>
 <p>サブ関数内のfor文にも、記述形式による制限があります。</p>
 <p>ループ本体で変数を右辺とする+=や-=が使用できる場合でも、for文の更新部分では、対応する数値リテラルなどの記述形式に限られます。</p>
 <h4>実行回数・記録量の制限</h4>

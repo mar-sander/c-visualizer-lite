@@ -2428,7 +2428,7 @@ const isReusableFunctionResult = function(attempt, result){
     result.steps.some(step => step.functionEvent === 'scanf') &&
     result.steps.some(step => step.functionName === 'main' && step.functionEvent === 'call' &&
       step.calleeName && step.calleeName !== 'main' && result.steps.some(returned =>
-        returned.functionEvent === 'return-assign' && returned.functionName === 'main' &&
+        ['return-assign','return-resume'].includes(returned.functionEvent) && returned.functionName === 'main' &&
         returned.callId === step.callId && returned.calleeName === step.calleeName));
 };
 
@@ -2756,7 +2756,8 @@ const renderFunctionAssistStep = function(step){
     declare:'変数を用意します。', call:`${step.calleeName || 'サブ関数'} を呼び出します。`,
     arguments:'引数の値を、呼び出された関数の変数に渡します。', assign:'値を計算して変数に保存します。',
     return:`${step.returnValue ?? ''} を呼出元に返します。`,
-    'return-assign':`mainに復帰し、戻り値を ${step.target || '変数'} に保存します。`,
+    'return-resume':`mainに復帰し、戻り値 ${step.returnType} ${step.returnDisplay} を使って右辺の計算を続けます。代入はまだ行いません。`,
+    'return-assign':step.rhs ? 'mainに復帰し、右辺全体の計算結果を保存します。' : `mainに復帰し、戻り値を ${step.target || '変数'} に保存します。`,
     printf:'標準出力に表示します。', 'program-end':'mainの処理を終了します。',
     scanf:`入力された整数 ${step.scanfInput?.inputDisplay || ''} を ${step.scanfInput?.target || ''} に保存します。`,
     'input-wait':'次の入力を待っています。',
@@ -2772,6 +2773,9 @@ const renderFunctionAssistStep = function(step){
   detail.append(element('small', '', context), description);
   appendRecordedPrintfOutput(detail, step, true);
   if(step.castConversions?.length || step.mathCalls?.length) detail.append(element('p', '', describeExpressionDetails(step)));
+  if(step.functionEvent==='call' && step.operand){
+    detail.append(element('p','',`この表示での呼出順は ${step.operand.index} / ${step.operand.count} です。Cではこの式の呼出順は規定されていません。`));
+  }
   if(Array.isArray(step.argumentBindings)){
     for(const binding of step.argumentBindings){
       detail.append(element('p', '', `${binding.expression}：${binding.sourceType} ${binding.sourceDisplay} → ${binding.parameterName}：${binding.parameterType} ${binding.display}`));
@@ -2781,7 +2785,8 @@ const renderFunctionAssistStep = function(step){
     detail.append(element('p', '', `return ${step.returnExpression.expression}：${step.returnExpression.type} ${step.returnExpression.display} → 戻り値：${step.returnType} ${step.returnDisplay}`));
   }
   if(step.functionEvent === 'return-assign' && step.targetType){
-    detail.append(element('p', '', `戻り値：${step.returnType} ${step.returnDisplay} → ${step.target}：${step.targetType} ${step.storedDisplay}`));
+    const rhs = step.rhs ? ` → 右辺 ${step.rhs.expression}：${step.rhs.type} ${step.rhs.display}` : '';
+    detail.append(element('p', '', `戻り値：${step.returnType} ${step.returnDisplay}${rhs} → ${step.target}：${step.targetType} ${step.storedDisplay}`));
   }
   if(step.branchDecision?.comparison){
     const comparison = step.branchDecision.comparison;

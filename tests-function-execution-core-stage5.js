@@ -42,7 +42,7 @@ const FunctionExecutionCoreTests = (() => {
     yes('剰余 '+i,program('return a%b;',i+',3'),`s = ${i%3}\n`,{s:i%3});
   }
   no('未初期化引数',program(undefined,'a,5','int a;'),{unchanged:99,callCount:0});
-  no('float引数・暗黙変換禁止',program(undefined,'a,5','float a=2.0f;'),{unchanged:99,callCount:0});
+  yes('float実引数をint仮引数へ変換',program(undefined,'a,5','float a=2.0f;'),'s = 7\n',{a:2,s:7});
   no('char引数・暗黙変換禁止',program(undefined,'a,5',"char a='A';"),{unchanged:99,callCount:0});
   for(const expr of ['1/0','a/0','a%0','9007199254740991+1','9007199254740991*2','wa','mainOnly','a+'])no('returnエラー '+expr,program((expr==='wa'?'int wa;\n':'')+'return '+expr+';','2,5','int mainOnly=42;'),expr==='a+'?{callCount:0}:{unchanged:99});
   yes('int戻り型へ小数を切捨て',program('return 1.5;'),'s = 1\n',{s:1});
@@ -59,7 +59,7 @@ const FunctionExecutionCoreTests = (() => {
   no('未宣言代入先',textbook.replace('    int s;\n',''));
   no('非int代入先',textbook.replace('    int s;','    float s;'));
   no('非int戻り型',textbook.replace('int kasan','float kasan'));
-  no('非int仮引数',textbook.replace(/int a, int b/g,'float a, int b'));
+  yes('float仮引数とint仮引数',textbook.replace(/int a, int b/g,'float a, int b'),'s = 7\n');
   no('署名不一致',textbook.replace('int kasan(int a, int b);','int kasan(int a);'));
   no('未定義',textbook.slice(0,textbook.indexOf('\nint kasan(int a, int b){')));
   no('先行宣言なし',textbook.replace('int kasan(int a, int b);\n',''));
@@ -72,7 +72,10 @@ const FunctionExecutionCoreTests = (() => {
   yes('サブ関数の条件付きreturn',program('if(a<b){return b-a;}\nreturn a;', '2,5'),'s = 3\n',{s:3});
   yes('サブ関数直下のwhileと引数の分離',program('while(a<b){a=a+1;}\nreturn a;','a,b','int a=2,b=5;'),'s = 5\n',{a:2,b:5,s:5});
   for(const body of ['while(a<2)a=a+1;\nreturn a;', 'int x[2]={1,2};\nreturn a;', 'scanf("%d",a);\nreturn a;', 'if(a){printf("x");}\nreturn a;', 'return kasan(a,b);', 'return other(a,b);', 'return a;\nprintf("%q",a);','{int x;}\nreturn a;', 'static int x=1;\nreturn x;', 'return sizeof(a);'])no('サブ関数未対応 '+body,program(body));
-  for(const statement of ['int s=kasan(2,5);','s=1+kasan(2,5);','printf("%d",kasan(2,5));','if(1){\ns=kasan(2,5);\n}','for(s=0;s<1;s++){\ns=kasan(2,5);\n}'])no('対応外main呼出形 '+statement,main('int s;\n'+statement)+definition('return a+b;'));
+  yes('右辺式で1回呼出',main('int s;\ns=1+kasan(2,5);')+definition('return a+b;'),'',{s:8});
+  yes('初期化式の呼出',main('int s=kasan(2,5);')+definition('return a+b;'),'');
+  yes('printf引数の呼出',main('int s=7;\nprintf("%d",kasan(2,5));')+definition('return a+b;'),'7');
+  for(const statement of ['if(1){\ns=kasan(2,5);\n}','for(s=0;s<1;s++){\ns=kasan(2,5);\n}'])no('対応外main呼出形 '+statement,main('int s;\n'+statement)+definition('return a+b;'));
   no('グローバル変数','int g=4;\n'+textbook);
   no('マクロ','#define X 2\n'+textbook);
   cases.push({name:'Stage5: main scanfは0入力で待機',code:program(undefined,'2,5','int a;\nscanf("%d",&a);'),ok:false,status:'waiting-input',waiting:true});

@@ -19,14 +19,13 @@ const LiteFunctionTrace = (() => {
   const FRAME_CELLS = 128;
   const TABLE_CELLS = 200000;
   const TYPES = ['int','char','float','double'];
-  const SIGNATURE = ['int','double'];
-  const RETURNS = ['int','float','double'];
+  const FUNCTION_TYPES = ['int','float','double'];
   const INPUT = {int:'%d',char:'%c',float:'%f',double:'%lf'};
   const IDENTITY = ['runId','revision','codeGeneration','inputGeneration'];
   const EXTRA = Object.freeze({
     declare:['writes'], assign:['writes'], call:['call'], arguments:['callId','parent','writes'],
     'branch-decision':['decision'], scanf:['input','writes'], 'input-wait':['request'],
-    printf:['stdout'], return:['returning'], 'return-assign':['callId','writes'], 'program-end':[],
+    printf:['stdout'], return:['returning'], 'return-resume':['callId'], 'return-assign':['callId','writes'], 'program-end':[],
     'loop-enter':[], 'for-init':['writes'], 'loop-condition':['decision'],
     update:['writes'], 'for-update':['writes'], 'loop-exit':['reason'], 'body-enter':[], 'body-end':[]
   });
@@ -152,6 +151,7 @@ const LiteFunctionTrace = (() => {
     const main=new Map(),known=new Set(),lifetimes=new Map(),visits=new Set(),sources=new Map(),totals=new Map();
     const stack=[];
     let locals=null,active='main',call=null,nextCall=1,lastInput=-1,ordinal=0,waiting=null,ended=false;
+    let previousOperand=null, pendingConsumer=null;
     let usedBytes=0,usedCells=0,entries=0,output=0;
     const comparison=(op,a,b)=>{
       switch(op){
@@ -167,12 +167,21 @@ const LiteFunctionTrace = (() => {
     for(const [index,e] of events.entries()){
       if(!e || !Object.hasOwn(EXTRA,e.kind)) invalid('event kind');
       const hasWrite=EXTRA[e.kind].includes('writes');
+      const expressionWrite=e.kind==='return-assign' && call?.expression!==undefined;
       const hasLoop=Object.hasOwn(e,'loop');
       if((hasLoop || LOOP_KINDS.has(e.kind)) && doc.schema!==LOOP_SCHEMA) invalid('loop schema');
-      if(!shape(e,['seq','kind','line','scopeId',...EXTRA[e.kind],...(hasWrite?['delta']:[]),...(hasLoop?['loop','range']:[])]) ||
+      if(!shape(e,['seq','kind','line','scopeId',...EXTRA[e.kind],...(expressionWrite?['rhs']:[]),...(hasWrite?['delta']:[]),...(hasLoop?['loop','range']:[])]) ||
         e.seq!==index+1 || !int(e.line,1,MAX_SOURCE+1) || !scopeId(e.scopeId) || ended || waiting) invalid('event sequence');
       const flow=e.kind;
-      if(call?.phase==='planned' && flow!=='arguments' || call?.phase==='returned' && flow!=='return-assign' ||
+      const resume=call?.consumer || call?.operand && call.operand.index<call.operand.count;
+      if(pendingConsumer && !call && flow!=='call'){
+        const commit=pendingConsumer.consumer==='condition' ? 'branch-decision' : pendingConsumer.consumer;
+        if(flow!==commit || e.line!==pendingConsumer.line) invalid('expression consumer');
+        pendingConsumer=null;
+      }
+      if(previousOperand && flow!=='call' ||
+         call?.phase==='planned' && flow!=='arguments' ||
+         call?.phase==='returned' && flow!==(resume?'return-resume':'return-assign') ||
          call?.phase==='branch' && flow!=='return') invalid('call transition');
       if(flow==='arguments'){
         if(!call || call.phase!=='planned' || e.callId!==call.id || e.parent!=='main' || e.scopeId!==call.scopeId) invalid('callee entry');
@@ -180,13 +189,14 @@ const LiteFunctionTrace = (() => {
         locals=new Map();active=e.scopeId;
         lifetimes.set(active,{entry:e.seq,exit:Infinity});
         entries++;
-      }else if(flow==='return-assign'){
+      }else if(flow==='return-assign' || flow==='return-resume'){
         if(!call || call.phase!=='returned' || e.callId!==call.id || e.line!==call.line || e.scopeId!=='main') invalid('return to caller');
+        if(expressionWrite && !typed(e.rhs,FUNCTION_TYPES)) invalid('assignment expression');
         lifetimes.get(active).exit=e.seq;
         active='main';locals=null;
       }else if(e.scopeId!==active) invalid('active scope');
       if(['call','program-end'].includes(flow) && active!=='main') invalid('main event');
-      if(flow==='printf' && active!=='main' && (call?.phase!=='body' || stack.length)) invalid('callee stdout');
+      if(flow==='printf' && active!=='main' && (call?.phase!=='body' || call.consumer || stack.length)) invalid('callee stdout');
       const frame=active==='main'?main:locals;
       const visit=stack.at(-1);
       if(hasLoop || LOOP_KINDS.has(flow) || visit){
@@ -252,14 +262,31 @@ const LiteFunctionTrace = (() => {
       }
       if(flow==='call'){
         const c=e.call;
-        if(!shape(c,['id','callee','scopeId','target','returnType','bindings']) || c.id!==nextCall++ || !int(c.id,1,100) ||
-          !name(c.callee) || c.callee==='main' || c.scopeId!==c.callee+'#'+c.id || !name(c.target) ||
-          !RETURNS.includes(c.returnType) || !RETURNS.includes(main.get('main:'+c.target)?.type) ||
+        const expression=object(c) && Object.hasOwn(c,'expression');
+        const multiple=expression && Object.hasOwn(c,'operand');
+        const consumer=expression && Object.hasOwn(c,'consumer');
+        if(!shape(c,['id','callee','scopeId','target','returnType','bindings',
+          ...(expression?['expression']:[]),...(multiple?['operand']:[]),...(consumer?['consumer']:[])]) ||
+          expression && (!text(c.expression,2048) || !c.expression.trim()) || c.id!==nextCall++ || !int(c.id,1,100) ||
+          !name(c.callee) || c.callee==='main' || c.scopeId!==c.callee+'#'+c.id ||
+          !FUNCTION_TYPES.includes(c.returnType) ||
+          (consumer ? multiple || c.target!==null || !['declare','printf','condition'].includes(c.consumer) :
+            !name(c.target) || !FUNCTION_TYPES.includes(main.get('main:'+c.target)?.type)) ||
           !Array.isArray(c.bindings) || c.bindings.length>4) invalid('call identity');
+        if(multiple){
+          const part=c.operand;
+          if(!shape(part,['index','count']) || !int(part.count,2,100) || !int(part.index,1,part.count) ||
+            part.index!==(previousOperand?.operand.index ?? 0)+1) invalid('operand position');
+        }
+        if(previousOperand && (!multiple || c.expression!==previousOperand.expression ||
+          c.operand.count!==previousOperand.operand.count || c.target!==previousOperand.target ||
+          e.line!==previousOperand.line)) invalid('expression continuation');
+        previousOperand=null;
+        if(pendingConsumer && (c.consumer!==pendingConsumer.consumer || e.line!==pendingConsumer.line)) invalid('consumer continuation');
         const parameters=new Set();
         for(const b of c.bindings){
           if(!shape(b,['expression','source','parameter','bound']) || !text(b.expression,2048) || !b.expression ||
-            !typed(b.source,RETURNS) || !typed(b.bound,SIGNATURE) || !name(b.parameter) || parameters.has(b.parameter) ||
+            !typed(b.source,FUNCTION_TYPES) || !typed(b.bound,FUNCTION_TYPES) || !name(b.parameter) || parameters.has(b.parameter) ||
             !Object.is(converted(b.source,b.bound[0]),unpack(b.bound[1]))) invalid('argument conversion');
           if(name(b.expression)){
             if(!matchesVariable(main,'main:'+b.expression,b.source)) invalid('argument source');
@@ -283,7 +310,7 @@ const LiteFunctionTrace = (() => {
         let changed=0;
         for(const [i,w] of e.writes.entries()){
           if(!shape(w,['id','type','before','after']) || typeof w.id!=='string' || !w.id.startsWith(active+':') ||
-            !name(w.id.slice(active.length+1)) || !(active==='main'?TYPES:SIGNATURE).includes(w.type) ||
+            !name(w.id.slice(active.length+1)) || !(active==='main'?TYPES:FUNCTION_TYPES).includes(w.type) ||
             !validCell(w.before,w.type,['absent','uninitialized','value']) ||
             !validCell(w.after,w.type,flow==='declare'?['uninitialized','value']:['value'])) invalid('typed write');
           const old=frame.get(w.id);
@@ -293,8 +320,8 @@ const LiteFunctionTrace = (() => {
             if(w.id!==active+':'+b.parameter || w.type!==b.bound[0] ||
               !Object.is(unpack(w.after.value),unpack(b.bound[1]))) invalid('parameter write');
           }
-          if(flow==='return-assign' && (w.id!=='main:'+call.target || !RETURNS.includes(w.type) ||
-            !Object.is(unpack(w.after.value),converted(call.returned,w.type)))) invalid('caller conversion');
+          if(flow==='return-assign' && (w.id!=='main:'+call.target || !FUNCTION_TYPES.includes(w.type) ||
+            !Object.is(unpack(w.after.value),converted(expressionWrite?e.rhs:call.returned,w.type)))) invalid('caller conversion');
           if(!same(w.before,w.after)){
             const d=e.delta[changed++];
             if(!shape(d,['id','cell']) || d.id!==w.id || !validCell(d.cell,w.type,['uninitialized','value']) ||
@@ -305,7 +332,11 @@ const LiteFunctionTrace = (() => {
         if(changed!==e.delta.length || frame.size>FRAME_CELLS) invalid('delta or frame size');
         usedCells+=e.writes.length;
       }
-      if(flow==='return-assign')call=null;
+      if(flow==='return-resume'){
+        if(call.consumer) pendingConsumer=call;
+        else previousOperand=call;
+      }
+      if(flow==='return-assign' || flow==='return-resume')call=null;
       if(flow==='branch-decision'){
         const d=e.decision;
         const block=d.block===true;
@@ -323,7 +354,7 @@ const LiteFunctionTrace = (() => {
       if(flow==='return'){
         const r=e.returning;
         if(!call || active==='main' || !shape(r,['expression','source','converted']) || !text(r.expression,2048) ||
-          !typed(r.source) || !typed(r.converted,RETURNS) || r.converted[0]!==call.returnType ||
+          !typed(r.source) || !typed(r.converted,FUNCTION_TYPES) || r.converted[0]!==call.returnType ||
           !Object.is(converted(r.source,r.converted[0]),unpack(r.converted[1]))) invalid('callee return');
         if(name(r.expression) && !matchesVariable(frame,active+':'+r.expression,r.source))invalid('return source');
         call.phase='returned';call.returned=r.converted;
@@ -345,6 +376,7 @@ const LiteFunctionTrace = (() => {
       if(charge>EVENT_BYTES) invalid('event size');
       usedBytes+=charge;
     }
+    if((previousOperand || pendingConsumer) && coverage.complete && !['error','safety-stop'].includes(execution.status)) invalid('unfinished expression');
     checkExecution(execution,coverage,events,active,call,nextCall-1,waiting,ended,ordinal);
     if(coverage.complete && stack.length && execution.status==='completed') invalid('unterminated loop');
     if(coverage.complete && stack.at(-1)?.phase==='limit' &&
@@ -411,7 +443,10 @@ const LiteFunctionTrace = (() => {
     if(kind==='loop-exit') event.reason=step.loopReason;
     if(kind==='call'){
       event.call={id:step.callId,callee:step.calleeName,scopeId:step.calleeName+'#'+step.callId,
-        target:details.target,returnType:details.returnType,bindings:step.argumentBindings.map(b=>({
+        ...(details.expression ? {expression:details.expression} : {}),
+        ...(step.operand ? {operand:{...step.operand}} : {}),
+        ...(details.consumer ? {consumer:details.consumer} : {}),
+        target:details.consumer ? null : details.target,returnType:details.returnType,bindings:step.argumentBindings.map(b=>({
           expression:b.expression,source:[b.sourceType,valueOf(b.sourceValue)],parameter:b.parameterName,bound:[b.parameterType,valueOf(b.value)]
         }))};
     }else if(kind==='arguments'){
@@ -421,7 +456,10 @@ const LiteFunctionTrace = (() => {
       const w=details.write;
       event.writes=[write(active+':'+w.name,w.type,w.value)];
     }
-    if(kind==='return-assign')event.callId=step.callId;
+    if(kind==='return-assign' || kind==='return-resume'){
+      event.callId=step.callId;
+      if(step.rhs)event.rhs=[step.rhs.type,valueOf(step.rhs.value)];
+    }
     if(kind==='scanf')event.input={raw:step.scanfInput.rawInput,lineIndex:details.lineIndex,ordinal:details.inputOrdinal,
       specifier:step.scanfInput.specifier,target:step.target};
     if(kind==='input-wait')event.request={...step.inputRequest};
@@ -478,7 +516,7 @@ const LiteFunctionTrace = (() => {
       trace.bytes+=charge;trace.cells+=cells;trace.nodes+=nodes;
       if(enter){trace.scopes++;trace.local=event.scopeId;}
       for(const w of event.writes||[])trace.state.set(w.id,w.after);
-      if(event.kind==='return-assign'){
+      if(event.kind==='return-assign' || event.kind==='return-resume'){
         const local=trace.local+':';
         for(const key of trace.state.keys())if(key.startsWith(local))trace.state.delete(key);
         trace.local=null;
@@ -651,8 +689,8 @@ const LiteFunctionTrace = (() => {
         }
         if(e.kind==='return')current.returning={seq:e.seq,line:e.line,...e.returning};
         if(e.scopeId===current.scopeId)current.final=pick(e.seq,e.scopeId);
-        if(e.kind==='return-assign'){
-          current.restore={seq:e.seq,line:e.line,write:e.writes[0]};
+        if(e.kind==='return-assign' || e.kind==='return-resume'){
+          current.restore={seq:e.seq,line:e.line,write:e.writes?.[0] ?? null,...(e.rhs?{rhs:e.rhs}:{})};
           current.status='resumed';
           current=null;
         }
