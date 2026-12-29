@@ -4966,6 +4966,7 @@ function visualizeCodeUnchecked(trace = null){
         addHint(hints, lineNo, '繰り返し回数が安全上限に達しました', safetyMessage);
         warningLines.add(lineNo);
         addStep(lineNo, `${safetyPrefix}${enteredBodyCount + 1}回目の本体へ入る前に、プログラム全体を停止します。`);
+        steps.at(-1).stepKind = 'safety-stop';
         addAnalysis(analysis, node.endIndex + 1, `${safetyPrefix}while文が安全上限で停止したため、ここでは通常の終了処理を行いません。`);
         explanationHistory.finalize();
         return {
@@ -5671,6 +5672,7 @@ function visualizeCodeUnchecked(trace = null){
           ? `このfor文は本体を可視化全体で累計 ${MAX_FOR_ITERATIONS} 回実行済みです。次の本体へ入ると累計 ${nextEnteredIteration} 回目になるため、C Code Visualizerの安全上限により、本体へ入る前にプログラム全体を停止します。`
           : `for文は ${MAX_FOR_ITERATIONS} 回反復しました。その本体へ入る前に、安全のためプログラムの実行を停止します。`;
         addStep(lineNo, `${safetyPrefix}${safetyStep}`);
+        steps.at(-1).stepKind = 'safety-stop';
         const safetyEndPrefix = node.explanationLabel ? '' : safetyPrefix;
         addAnalysis(analysis, node.endIndex + 1, `${safetyEndPrefix}for文が安全上限で停止したため、ここでは通常の終了処理を行いません。`);
         explanationHistory.finalize();

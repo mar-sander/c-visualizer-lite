@@ -3519,3 +3519,14 @@ body {
 @media (max-width: 900px) {
   .final-summary { display: none; }
 }
+
+.partial-status {
+  border-inline-start: 2px solid var(--accent-yellow);
+  background: var(--surface-inset);
+  color: var(--muted);
+  font-size: 12px;
+  padding: 8px 12px;
+}
+.partial-status p {
+  margin: 4px 0 0;
+}

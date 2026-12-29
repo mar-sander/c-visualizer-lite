@@ -1489,8 +1489,8 @@ const traceDesktop = matchMedia('(width > 900px)');
 
 function currentTraceNavigation(){
   const attempt = functionAssistAttempt;
-  if(!hasCurrentResult() || !currentSteps.length || !attempt ||
-    !isFunctionAssistAttemptCurrent(attempt)) return null;
+  if(!hasCurrentResult() || (!currentSteps.length && !finalState.safetyStop) ||
+    !attempt || !isFunctionAssistAttemptCurrent(attempt)) return null;
   let capture = null;
   try{ capture = LiteTraceProjection.getCurrentTrace(); }catch(_error){ /* FLOW remains available. */ }
   return {attempt, steps:currentSteps, result:finalState, capture,
@@ -1559,13 +1559,14 @@ function makeTraceNavigation(screen, context, stepMarker){
     show.dataset.traceDestination='trace';
     nav.append(show);
   }
-  nav.append(stepMarker ? marker(stepMarker) : link(
+  if(context.steps.length) nav.append(stepMarker ? marker(stepMarker) : link(
     `STEP ${String(index+1).padStart(2,'0')} / ${context.steps.length}`,
     ()=>openFlowStep(index,screen==='trace',true)));
   return nav;
 }
 
 function openFlowStep(index,fromTrace=false,quick=false){
+  if(!hasCurrentResult() || !currentSteps[index]) return;
   tracePrecedesStep = fromTrace ? currentTraceNavigation() : null;
   activeStep=index;
   renderStep();
@@ -1606,6 +1607,7 @@ function showTraceTable(context=currentTraceNavigation()){
     forgetDestination();
     return false;
   }
+  if(context.result.safetyStop) region.prepend(partialStatus(context.result.safetyStop));
   region.prepend(makeTraceNavigation('trace',context));
   const controls=element('nav','trace-navigation');
   controls.setAttribute('aria-label','トレース表の前後');
@@ -1613,10 +1615,11 @@ function showTraceTable(context=currentTraceNavigation()){
     if(!isCurrent(region)) return;
     showResultPage();
     TraceTableView.focus(flow.querySelector('.result-flow-button'));
-  },'result-flow-button trace-back'),TraceTableView.button('STEP 1へ →',()=>{
+  },'result-flow-button trace-back'));
+  if(context.steps.length) controls.append(TraceTableView.button('STEP 1へ →',()=>{
     if(!isCurrent(region)) return;
     openFlowStep(0,true);
-    TraceTableView.focus($('step-next'));
+    TraceTableView.focus($(context.result.safetyStop && context.steps.length === 1 ? 'step-prev' : 'step-next'));
   },'result-flow-button trace-next'));
   region.append(controls);
   cancelResultReveal();
@@ -1971,23 +1974,24 @@ function renderStep(){
   const next = element('div', 'next-line');
   next.append(
     element('span', '', '次： '),
-    element('strong', '', nextStep ? `${nextStep.lineNo}行目` : 'RESULT')
+    element('strong', '', nextStep ? `${nextStep.lineNo}行目` : finalState.safetyStop ? 'ここで実行停止' : 'RESULT')
   );
   prepareTraceStep(top);
-  flow.replaceChildren(top, track, code, explanation, ...(decision ? [decision] : []),
+  flow.replaceChildren(top, ...(finalState.safetyStop ? [partialStatus(finalState.safetyStop)] : []),
+    track, code, explanation, ...(decision ? [decision] : []),
     ...(input ? [input] : []), ...(change ? [change] : []),
     ...(omittedVariables ? [omittedVariables] : []),
     ...(step.arrayViews || []).map(array => renderLiteArray(array, true)), next);
   $('step-controls').hidden = false;
   $('step-prev').disabled = false;
-  $('step-next').disabled = false;
+  $('step-next').disabled = !!finalState.safetyStop && !nextStep;
   $('step-count').textContent = `${activeStep + 1} / ${currentSteps.length}`;
   $('step-slider').disabled = false;
   $('step-slider').max = String(currentSteps.length);
   $('step-slider').value = String(activeStep + 1);
   $('step-slider').setAttribute('aria-valuetext', `STEP ${activeStep + 1} / ${currentSteps.length}`);
   outputCard.hidden = false;
-  const segments = currentSteps.some(item => item.scanfInput || item.omittedInputs)
+  const segments = !finalState.safetyStop && currentSteps.some(item => item.scanfInput || item.omittedInputs)
     ? buildResultSegments({steps:currentSteps.slice(0, activeStep + 1), output:step.outputAtStep}) : null;
   setOutput(step.outputAtStep, segments);
   if(segments) renderExecutionOutput($('summary-output'), step.outputAtStep, segments);
@@ -2196,6 +2200,52 @@ function createResultState(state, displayOutput, segments, waiting = false){
   return result;
 }
 
+function partialStatus(stop){
+  const banner = element('aside', 'partial-status');
+  banner.append(element('strong', '', 'PARTIAL / 部分可視化'),
+    element('p', '', 'プログラムは最後まで実行されていません。'),
+    element('p', '', `${stop.label}（${stop.lineNo}行目付近）で停止しました。`));
+  return banner;
+}
+
+// A safety stop keeps the check/history entry. Open its committed data on demand.
+function offerPartialResult(result, attempt, functionResult = null){
+  const stop = result.executionStop;
+  if(!['recording-budget', 'safety-limit', 'function-safety-limit'].includes(stop?.stopKind)) return;
+  const steps = (functionResult?.steps ?? result.steps).filter(step =>
+    step.stepKind !== 'safety-stop' && step.functionEvent !== 'safety-stop');
+  const cause = stop.stopKind === 'safety-limit'
+    ? steps.findLast(step => step.loopDecision?.nextAction === 'limit') : null;
+  const diagnostic = functionResult?.diagnostics[0]?.code;
+  const admissionLabel = {
+    sourceCharacters:'コード文字数の上限', sourceLines:'コード行数の上限', inputCharacters:'入力文字数の上限'
+  }[stop.resource];
+  const safetyStop = {lineNo:cause?.lineNo ?? stop.lineNo, label:'関数処理の安全上限'};
+  if(stop.stopKind === 'recording-budget' || diagnostic === 'RECORD_LIMIT'){
+    safetyStop.label = admissionLabel || '記録容量の上限';
+  }else if(stop.stopKind === 'safety-limit' || diagnostic === 'FOR_ITERATION_LIMIT'){
+    safetyStop.label = '反復回数の上限';
+  }
+  const button = element('button', 'partial-open-button trace-quick-link', '部分可視化を見る →');
+  button.type = 'button';
+  button.addEventListener('click', () => {
+    if(!flow.contains(button) || !isFunctionAssistAttemptCurrent(attempt)) return;
+    currentSteps = steps;
+    functionAssistResult = functionResult;
+    finalState = {
+      safetyStop, warnings: result.warningText,
+      output:result.output, displayOutput:result.output, variables:result.variables, arrays:result.arrays
+    };
+    resultCode = attempt.code;
+    resultScanfInput = attempt.input;
+    showFinalSummary(finalState);
+    markJumpableLines();
+    showResultPage();
+    flow.querySelector('.partial-status')?.focus();
+  });
+  flow.querySelector('.failure-state')?.prepend(partialStatus(safetyStop), button);
+}
+
 function showResultPage(allowPrevious = false){
   // 入力編集中は前回snapshotの描画だけを許可し、FLOWの有効性とは分けます。
   if(!hasCurrentResult() &&
@@ -2207,11 +2257,26 @@ function showResultPage(allowPrevious = false){
   traceView=tracePrecedesStep=null;
   activeStep = -1;
   showExecutionLine(null);
-  const display = functionAssistResult ? functionResultDisplay(functionAssistResult) : normalResultDisplay;
+  const stop = finalState.safetyStop;
+  const display = stop ? null : functionAssistResult ? functionResultDisplay(functionAssistResult) : normalResultDisplay;
   if(display) renderExecutionOutput($('summary-output'), finalState.output,
     display.segments?.some(segment => segment.kind === 'input') ? display.segments : null);
   const result = createResultState(finalState, display?.text ?? finalState.displayOutput, display?.segments);
   const resultValue = result.querySelector('.result-value');
+  if(stop){
+    const status = partialStatus(stop);
+    status.tabIndex = -1;
+    result.prepend(status);
+    result.querySelector('.result-label').textContent = 'RESULT / 取得できた出力';
+    result.querySelector('.result-variables-label').textContent = 'VARIABLES / 停止時点';
+    if(!finalState.output) resultValue.textContent = '出力はまだ取得されていません。';
+    if(finalState.warnings?.length){
+      const details = element('details', 'partial-diagnostics');
+      details.append(element('summary', '', '停止時の診断'));
+      for(const warning of finalState.warnings) details.append(element('p', '', warning));
+      result.append(details);
+    }
+  }
   if(finalState.learningHints?.missingReturnZero){
     const hint = element('aside', 'result-learning-hint');
     hint.setAttribute('role', 'note');
@@ -2225,14 +2290,21 @@ function showResultPage(allowPrevious = false){
   }
   const viewFlow = element('button', 'result-flow-button', '流れを見る →');
   viewFlow.type = 'button';
+  const traceContext=currentTraceNavigation();
+  const canOpenTable = !!stop && canShowTrace(traceContext?.capture);
   viewFlow.disabled = !hasCurrentResult();
   viewFlow.addEventListener('click', () => {
     if(!hasCurrentResult() || !flow.contains(viewFlow) || flowScreen!=='result') return;
     if(!showTraceTable()) openFlowStep(0);
   });
-  result.append(viewFlow);
-  const traceContext=currentTraceNavigation();
-  if(functionAssistResult) appendUnobservedLoopNotice(result,functionAssistResult,traceContext?.capture);
+  if(!stop || currentSteps.length || canOpenTable) result.append(viewFlow);
+  if(stop && hasCurrentResult() && !canOpenTable){
+    const coverage = traceContext?.capture?.record.coverage;
+    result.append(element('p', 'trace-notice', coverage && !coverage.complete
+      ? 'TRACE TABLEの記録が途絶したため、表を表示できません。'
+      : 'この記録からTRACE TABLEを表示できません。'));
+  }
+  if(functionAssistResult && !stop) appendUnobservedLoopNotice(result,functionAssistResult,traceContext?.capture);
   const navigation=makeTraceNavigation('result',traceContext);
   if(navigation) placeResultNavigation(result,navigation);
   mountNormalResultState(result, display);
@@ -2390,7 +2462,9 @@ const showFunctionAssistDiagnostic = function(route){
 const adaptFunctionAssistResult = function(result){
   return {
     output:result.output,
-    executionStop:result.ok === false ? {stopKind:'function-stop'} : null,
+    executionStop:result.status === 'safety-stop' && result.diagnostics[0]?.phase === 'runtime'
+      ? {stopKind:'function-safety-limit',lineNo:result.diagnostics[0].lineNo}
+      : result.ok === false ? {stopKind:'function-stop'} : null,
     variables:result.variables.map(variable => [variable.name, variable.display]),
     arrays:[],
     learningHints:{},
@@ -2564,6 +2638,7 @@ let executeConfirmedFunctionAssist = function(attempt, action = 'run'){
     saveHistory(attempt.code, 'check', adapted, warnings);
     traceAttempt?.publish(traceLog);
     appendPartialFunctionTrace(flow.firstElementChild,attempt,result);
+    offerPartialResult(adapted, attempt, result);
     return;
   }
   functionAssistResult = result;
@@ -2825,19 +2900,22 @@ const renderFunctionAssistStep = function(step){
   }
   const nextStep = currentSteps[activeStep + 1];
   const next = element('div', 'next-line');
-  next.append(element('span', '', '次： '), element('strong', '', nextStep ? `${nextStep.lineNo}行目` : 'RESULT'));
+  next.append(element('span', '', '次： '),
+    element('strong', '', nextStep ? `${nextStep.lineNo}行目` : finalState.safetyStop ? 'ここで実行停止' : 'RESULT'));
   prepareTraceStep(top);
-  flow.replaceChildren(top, track, code, detail, scopes, next);
+  flow.replaceChildren(top, ...(finalState.safetyStop ? [partialStatus(finalState.safetyStop)] : []),
+    track, code, detail, scopes, next);
   if(functionAssistAttempt?.approved && functionAssistAttempt.reusable) functionAssistAttempt.viewSurface = top;
   $('step-controls').hidden = false;
-  $('step-prev').disabled = $('step-next').disabled = false;
+  $('step-prev').disabled = false;
+  $('step-next').disabled = !!finalState.safetyStop && !nextStep;
   $('step-count').textContent = `${activeStep + 1} / ${currentSteps.length}`;
   $('step-slider').disabled = false;
   $('step-slider').max = String(currentSteps.length);
   $('step-slider').value = String(activeStep + 1);
   $('step-slider').setAttribute('aria-valuetext', `STEP ${activeStep + 1} / ${currentSteps.length}`);
   outputCard.hidden = false;
-  const display = functionResultDisplay(functionAssistResult,activeStep+1);
+  const display = finalState.safetyStop ? null : functionResultDisplay(functionAssistResult,activeStep+1);
   setOutput(step.outputAtStep,display?.segments);
   $('feedback').textContent = '';
 };
@@ -2938,7 +3016,10 @@ const executeNormalCode = function(action, attempt){
       const failed = result || { warningText:[], output:'' };
       const warnings = showFailure(failed);
       saveHistory(code, 'check', failed, warnings);
-      if(isSameInput()) publishNormalTrace(traceAttempt,traceLog);
+      if(isSameInput()){
+        publishNormalTrace(traceAttempt,traceLog);
+        offerPartialResult(failed, attempt);
+      }
       return;
     }
     const showCompleteResult = () => {
@@ -3098,8 +3179,9 @@ $('history-clear').addEventListener('click', () => {
 
 $('step-next').addEventListener('click', () => {
   if(!hasCurrentResult() || activeStep < 0) return;
-  if(activeStep === currentSteps.length - 1) showResultPage();
-  else { activeStep++; renderStep(); }
+  if(activeStep === currentSteps.length - 1){
+    if(!finalState.safetyStop) showResultPage();
+  }else { activeStep++; renderStep(); }
 });
 $('step-slider').addEventListener('input', event => {
   if(!hasCurrentResult() || activeStep < 0 || !currentSteps.length) return;
