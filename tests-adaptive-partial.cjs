@@ -197,6 +197,92 @@ async function observedTrace(page){
       assert.equal(await page.evaluate(() => currentSteps.at(-1).scopesAtStep.some(
         scope => scope.functionName === 'f' && scope.variables.some(variable => variable.display === '500'))), true);
     });
+    const printing = 'int i=0;\nfor(i=0;i<14;i++){\nprintf(" %d \\n\\n",i);\n}';
+    const trailingLoop = '\nwhile(1){\ni++;\n}';
+    const stdout = Array.from({length:14}, (_, i) => ` ${i} \n\n`).join('');
+    for(const width of [390,1440]){
+      await check(browser, `output and TRACE summaries at ${width}px`, async page => {
+        if(width===390){
+          await page.evaluate(() => configureNormalTraceForTest({
+            limits:{...LiteTraceCore.LIMITS, events:205}
+          }));
+        }
+        await run(page, main(printing + trailingLoop));
+        const capture = await observedTrace(page);
+        await openPartial(page);
+        const value = page.locator('.result-value');
+        const toggle = page.locator('.result-state .partial-output-toggle');
+        assert.equal(await value.locator('.partial-output-omission').textContent(),
+          '実際に取得した出力のうち 20 行を表示省略');
+        assert.equal(await value.evaluate(node => node.firstChild.textContent), ' 0 \n\n 1 \n\n 2 \n');
+        assert.equal(await value.evaluate(node => node.lastChild.textContent), '\n 13 \n\n');
+        assert.equal(await page.locator('#summary-output').textContent(), ' 0 \n\n 1 \n…（取得 28 行）');
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        await page.locator('.result-state').screenshot({path:path.join(outputDir,`partial-result-${width}.png`)});
+        await toggle.focus();
+        await toggle.press('Enter');
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+        assert.equal(await value.textContent(), stdout);
+        assert.equal(await value.evaluate(node => node.scrollHeight > node.clientHeight), true);
+        await toggle.click();
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+
+        await page.getByRole('button', {name:'TRACE TABLE', exact:true}).click();
+        const table = page.locator('.trace-visit').filter({has:page.getByRole('heading',{name:/^WHILE/})});
+        const expected = await page.evaluate(() => {
+          const {record} = LiteTraceProjection.getCurrentTrace();
+          const model = TraceNotebook.create(record, editor.getValue());
+          const visit = model.roots.find(visit => visit.kind === 'while');
+          return visit.conditions.map(({event}) => String(event.seq));
+        });
+        assert(expected.length > 18);
+        const visibleSeqs = () => table.locator('tbody tr[data-seq]').evaluateAll(rows => rows.map(row => row.dataset.seq));
+        assert.deepEqual(await visibleSeqs(), [...expected.slice(0,5),...expected.slice(-3)]);
+        assert.match(await table.locator('.trace-summary-gap').innerText(), new RegExp(String(expected.length - 8)));
+        assert.equal(await page.locator('.trace-cut').count(), capture.coverage.complete ? 0 : 1);
+        if(width===390) assert.equal(capture.coverage.reason, 'event-cap');
+        await page.locator('.trace-notebook').screenshot({path:path.join(outputDir,`partial-trace-${width}.png`)});
+        await table.getByRole('button', {name:'取得した行を詳しく見る'}).click();
+        assert.deepEqual(await visibleSeqs(), expected.slice(0,18));
+        await table.getByRole('button', {name:'最後へ'}).click();
+        assert.equal((await visibleSeqs()).at(-1), expected.at(-1));
+        await table.getByRole('button', {name:'代表行に戻る'}).click();
+        assert.deepEqual(await visibleSeqs(), [...expected.slice(0,5),...expected.slice(-3)]);
+
+        await page.getByRole('button', {name:'STEP 1へ →', exact:true}).click();
+        const lastStep = await page.locator('#step-slider').getAttribute('max');
+        await page.locator('#step-slider').fill(lastStep);
+        assert.match(await page.locator('#output-value .partial-output-omission').innerText(), /20 行/);
+        await page.locator('.output-card .partial-output-toggle').click();
+        assert.equal(await page.locator('#output-value').textContent(), stdout);
+        assert.equal(await page.locator('#step-next').isDisabled(), true);
+        await page.getByRole('button', {name:'RESULT', exact:true}).click();
+        assert.match(await page.locator('.result-value .partial-output-omission').innerText(), /20 行/);
+        await page.getByRole('button', {name:'STEP 1へ →', exact:true}).click();
+        assert.equal(await page.locator('#step-slider').inputValue(), '1');
+        assert.equal(await page.locator('.output-card .partial-output-toggle').count(), 0);
+      }, {width,height:1000});
+    }
+
+    await check(browser, 'ten captured lines and normal long output stay expanded', async page => {
+      const ten = 'printf("1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n");';
+      await run(page, main(ten + '\nint i=0;' + trailingLoop));
+      await openPartial(page);
+      assert.equal(await page.locator('.result-value').textContent(), '1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n');
+      assert.equal(await page.locator('.partial-output-toggle').count(), 0);
+      assert.equal(await page.locator('.result-value').getAttribute('tabindex'), '0');
+      assert.deepEqual(await page.evaluate(() => outputLines('a\r\n\r\nb\rc\n')), ['a\r\n','\r\n','b\r','c\n']);
+      const eleven = ten + '\nprintf("11");';
+      await run(page, main(eleven + '\nint i=0;' + trailingLoop));
+      await openPartial(page);
+      assert.match(await page.locator('.partial-output-omission').innerText(), /3 行を表示省略/);
+      await page.locator('.partial-output-toggle').click();
+      assert.equal(await page.locator('.result-value').textContent(), '1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11');
+      await run(page, main(printing));
+      assert.equal(await page.locator('.result-value').textContent(), stdout);
+      assert.equal(await page.locator('.partial-status, .partial-output-toggle').count(), 0);
+      assert.equal(await page.locator('#summary-output').textContent(), stdout);
+    });
   }finally{
     await browser.close();
     fs.writeFileSync(path.join(outputDir, 'adaptive-partial.json'), JSON.stringify(report, null, 2) + '\n');

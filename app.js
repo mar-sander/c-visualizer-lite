@@ -1337,16 +1337,69 @@ function renderExecutionOutput(node, value, segments, waiting = false){
   if(!node.textContent && !waiting) node.textContent = '—';
 }
 
-function setOutput(value, segments){
+// Keep the original separators, including blank lines and a final newline.
+function outputLines(output){
+  return output.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) || [];
+}
+
+function outputSummary(output){
+  const lines = outputLines(output);
+  return lines.length > 5 ? lines.slice(0, 3).join('') + `…（取得 ${lines.length} 行）` : output;
+}
+
+function renderPartialOutput(node, output){
+  node.classList.add('partial-stdout');
+  if(output){
+    node.tabIndex = 0;
+    node.setAttribute('aria-label', '取得できた出力');
+  }
+  const lines = outputLines(output);
+  if(lines.length <= 10){
+    node.textContent = output || '出力はまだ取得されていません。';
+    return;
+  }
+  const first = lines.slice(0, 5).join('');
+  const last = lines.slice(-3).join('');
+  const omitted = element('span', 'partial-output-omission',
+    `実際に取得した出力のうち ${lines.length - 8} 行を表示省略`);
+  const toggle = element('button', 'trace-quick-link partial-output-toggle');
+  toggle.type = 'button';
+  let expanded = false;
+  function render(){
+    node.replaceChildren(...(expanded ? [output] : [first, omitted, last]));
+    node.scrollTop = 0;
+    toggle.textContent = expanded ? '出力を要約表示' : '取得した出力をすべて見る';
+    toggle.setAttribute('aria-expanded', String(expanded));
+  }
+  toggle.addEventListener('click', () => {
+    expanded = !expanded;
+    render();
+  });
+  node.after(toggle);
+  render();
+}
+
+function setOutput(value, segments, partial = false){
   const hasOutput = segments ? segments.some(segment => segment.text.length) : value.length > 0;
   $('output-state').textContent = hasOutput ? 'このSTEPまでの出力' : 'まだ出力されていません';
-  renderExecutionOutput($('output-value'), value, segments);
+  const node = $('output-value');
+  outputCard.querySelector('.partial-output-toggle')?.remove();
+  node.classList.remove('partial-stdout');
+  node.removeAttribute('tabindex');
+  node.removeAttribute('aria-label');
+  if(partial) renderPartialOutput(node, value);
+  else renderExecutionOutput(node, value, segments);
   outputCard.classList.toggle('has-output', hasOutput);
 }
 
 function showFinalSummary(state, segments){
-  renderExecutionOutput($('summary-output'), state?.output || '', segments);
+  const output = $('summary-output');
   const values = $('summary-variables');
+  const partial = !!state?.safetyStop;
+  output.previousElementSibling.textContent = partial ? '取得できた出力' : '実行結果';
+  values.previousElementSibling.textContent = partial ? '停止時の変数（最終結果ではありません）' : '変数';
+  output.classList.toggle('partial-summary-output', partial);
+  renderExecutionOutput(output, partial ? outputSummary(state.output) : state?.output || '', segments);
   values.replaceChildren();
   if(!state){ values.textContent = '—'; return; }
   if(!state.variables.length && !state.arrays?.length){ values.textContent = '—'; return; }
@@ -1602,7 +1655,9 @@ function showTraceTable(context=currentTraceNavigation()){
   };
   let region;
   const onStep=context.capture.identity.route==='function' ? index=>openFlowStep(index,true,true) : undefined;
-  try{ region=TraceTableView.render(context.capture.record,resultCode,isCurrent,recover,onStep); }catch(_error){ /* Keep the current FLOW. */ }
+  try{
+    region=TraceTableView.render(context.capture.record,resultCode,isCurrent,recover,onStep,!!context.result.safetyStop);
+  }catch(_error){ /* Keep the current FLOW. */ }
   if(!region){
     forgetDestination();
     return false;
@@ -1932,6 +1987,10 @@ function renderStep(){
   if(step.branchDecision?.shortCircuit?.length || step.branchDecision?.castConversions?.length || step.branchDecision?.mathCalls?.length)
     explanation.append(element('p', '', describeExpressionDetails(step.branchDecision)));
   appendRecordedPrintfOutput(explanation, step);
+  if(isOmission && finalState.safetyStop){
+    explanation.append(element('p', 'trace-notice',
+      'この区間は反復説明が省略されています。STEPで確認できる状態は区間末尾の記録です。'));
+  }
   if(step.arrayLoopContext?.length){
     const indexNames = new Set((step.arrayViews || []).flatMap(view => view.accesses || [])
       .map(access => access.indexVariable).filter(Boolean));
@@ -1993,7 +2052,7 @@ function renderStep(){
   outputCard.hidden = false;
   const segments = !finalState.safetyStop && currentSteps.some(item => item.scanfInput || item.omittedInputs)
     ? buildResultSegments({steps:currentSteps.slice(0, activeStep + 1), output:step.outputAtStep}) : null;
-  setOutput(step.outputAtStep, segments);
+  setOutput(step.outputAtStep, segments, !!finalState.safetyStop);
   if(segments) renderExecutionOutput($('summary-output'), step.outputAtStep, segments);
   $('feedback').textContent = '';
 }
@@ -2243,7 +2302,10 @@ function offerPartialResult(result, attempt, functionResult = null){
     showResultPage();
     flow.querySelector('.partial-status')?.focus();
   });
-  flow.querySelector('.failure-state')?.prepend(partialStatus(safetyStop), button);
+  const failure = flow.querySelector('.failure-state');
+  const output = failure?.querySelector('.partial-output');
+  if(output) output.textContent = '停止までの出力：' + outputSummary(result.output);
+  failure?.prepend(partialStatus(safetyStop), button);
 }
 
 function showResultPage(allowPrevious = false){
@@ -2267,9 +2329,9 @@ function showResultPage(allowPrevious = false){
     const status = partialStatus(stop);
     status.tabIndex = -1;
     result.prepend(status);
-    result.querySelector('.result-label').textContent = 'RESULT / 取得できた出力';
+    result.querySelector('.result-label').replaceWith(element('span', 'result-label partial-result-label', '取得できた出力'));
     result.querySelector('.result-variables-label').textContent = 'VARIABLES / 停止時点';
-    if(!finalState.output) resultValue.textContent = '出力はまだ取得されていません。';
+    renderPartialOutput(resultValue, finalState.output);
     if(finalState.warnings?.length){
       const details = element('details', 'partial-diagnostics');
       details.append(element('summary', '', '停止時の診断'));
@@ -2298,6 +2360,14 @@ function showResultPage(allowPrevious = false){
     if(!showTraceTable()) openFlowStep(0);
   });
   if(!stop || currentSteps.length || canOpenTable) result.append(viewFlow);
+  if(stop && canOpenTable && currentSteps.length){
+    const firstStep = element('button', 'result-flow-button', 'STEP 1へ →');
+    firstStep.type = 'button';
+    firstStep.addEventListener('click', () => {
+      if(flowScreen==='result' && flow.contains(firstStep)) openFlowStep(0, false, true);
+    });
+    result.append(firstStep);
+  }
   if(stop && hasCurrentResult() && !canOpenTable){
     const coverage = traceContext?.capture?.record.coverage;
     result.append(element('p', 'trace-notice', coverage && !coverage.complete
@@ -2552,7 +2622,7 @@ function appendPartialFunctionTrace(host,attempt,result){
     try{
       const table=TraceTableView.render(capture.record,attempt.code,isCurrent,()=>{
         disclosure.lastElementChild.replaceWith(unavailable());
-      });
+      },undefined,result.status==='safety-stop');
       disclosure.append(table || unavailable());
     }catch(_error){ disclosure.append(unavailable()); }
   });
@@ -2916,7 +2986,7 @@ const renderFunctionAssistStep = function(step){
   $('step-slider').setAttribute('aria-valuetext', `STEP ${activeStep + 1} / ${currentSteps.length}`);
   outputCard.hidden = false;
   const display = finalState.safetyStop ? null : functionResultDisplay(functionAssistResult,activeStep+1);
-  setOutput(step.outputAtStep,display?.segments);
+  setOutput(step.outputAtStep,display?.segments,!!finalState.safetyStop);
   $('feedback').textContent = '';
 };
 

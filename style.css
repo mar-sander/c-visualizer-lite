@@ -3526,7 +3526,39 @@ body {
   color: var(--muted);
   font-size: 12px;
   padding: 8px 12px;
+  text-align: left;
 }
 .partial-status p {
   margin: 4px 0 0;
+}
+
+.result-state:has(> .partial-status) > .result-label.partial-result-label {
+  display: block;
+  letter-spacing: normal;
+}
+.partial-stdout {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  max-height: 280px;
+  overflow: auto;
+  font: 500 15px/1.5 ui-monospace, Consolas, monospace;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  text-align: left;
+}
+.partial-summary-output { white-space: pre-wrap; }
+.partial-stdout:focus-visible {
+  outline: 2px solid var(--accent-yellow);
+  outline-offset: 2px;
+}
+.partial-output-omission {
+  display: block;
+  color: var(--muted);
+  border-block: 1px dashed var(--line-strong);
+  font: 400 12px/1.5 system-ui, sans-serif;
+  text-align: center;
+  white-space: normal;
+  margin-block: 4px;
+  padding-block: 4px;
 }

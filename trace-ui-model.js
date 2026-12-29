@@ -5,6 +5,15 @@ const TraceNotebook = (() => {
   const api = typeof module === 'object' && module.exports
     ? require('./trace-projection.js') : typeof LiteTraceProjection === 'undefined' ? null : LiteTraceProjection;
   const PAGE = 18;
+  const SUMMARY_HEAD = 5;
+  const SUMMARY_TAIL = 3;
+
+  function summarize(visit, project){
+    if(visit.conditions.length<=PAGE) return {rows:project(visit,visit.conditions),beforeGap:0,omitted:0};
+    const first = project(visit, visit.conditions.slice(0,SUMMARY_HEAD));
+    const last = project(visit, visit.conditions.slice(-SUMMARY_TAIL));
+    return {rows:[...first,...last], beforeGap:first.length, omitted:visit.conditions.length-first.length-last.length};
+  }
   const defaultTokenizer = typeof tokenizeExpression === 'function' ? tokenizeExpression : null;
   const scalarTypes = new Set(['int','float','double','char']);
   const stopLabels = Object.freeze({
@@ -237,7 +246,7 @@ const TraceNotebook = (() => {
       const update=row.updateAfter[id];
       return {value,update:update && !same(value,update)?update:null};
     }
-    return {info,roots,visits:roots,page,exit,cell,PAGE,
+    return {info,roots,visits:roots,page,summary:visit=>summarize(visit,project),exit,cell,PAGE,
       columnTime:(visit,id)=>visit.kind==='do-while'?'後判定時':visit.kind==='while'?'判定時 → 本体後':visit.writes.has(id)?'本体後':'本体後／判定時',
       label:id=>declarations.get(id)?.name||label(id)};
   }
@@ -477,7 +486,8 @@ const TraceNotebook = (() => {
       update:row.updateSeq && update && !same(value,update) ? update : null};
     }
 
-    return {info, roots, visits, page, exit, cell, columnTime, label:id=>declarations.get(id)?.name||label(id), PAGE};
+    return {info, roots, visits, page, summary:visit=>summarize(visit,project),
+      exit, cell, columnTime, label:id=>declarations.get(id)?.name||label(id), PAGE};
   }
 
   return Object.freeze({create,canShow,sameCapture,text,conditionText});

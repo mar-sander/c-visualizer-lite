@@ -197,6 +197,18 @@ const TraceTableView = (() => {
     const next=button('次の行 →',()=>view.perform(()=>show(pageIndex+1)));
     const last=button('最後へ',()=>view.perform(()=>show(Math.ceil(n/model.PAGE)-1)));
     let pageIndex = 0;
+    const canSummarize = view.partial && n>model.PAGE;
+    let summarized = canSummarize;
+    if(canSummarize){
+      const toggle=button('取得した行を詳しく見る',()=>view.perform(()=>{
+        summarized=!summarized;
+        show(pageIndex,true);
+        toggle.textContent=summarized?'取得した行を詳しく見る':'代表行に戻る';
+        toggle.setAttribute('aria-expanded',String(!summarized));
+      }));
+      toggle.setAttribute('aria-expanded','false');
+      head.append(toggle);
+    }
     if(n>model.PAGE){
       amount.setAttribute('aria-live','polite');
       pagination.append(amount,previous,next,last);
@@ -211,9 +223,10 @@ const TraceTableView = (() => {
     }
 
     function show(index, initial=false){
-      const page=model.page(visit,index);
+      const page=summarized ? model.summary(visit) : model.page(visit,index);
       if(!page.rows.length) return;
       pageIndex=index;
+      pagination.hidden=summarized;
       const table=el('table','trace-grid');
       const accessible=el('caption','trace-sr-only',heading+' '+visit.header+'行目');
       const thead=el('thead');
@@ -225,7 +238,14 @@ const TraceTableView = (() => {
       thead.append(headings);
       const body=el('tbody');
       const children=el('div','trace-inner-list');
-      for(const row of page.rows){
+      for(const [rowIndex,row] of page.rows.entries()){
+        if(summarized && rowIndex===page.beforeGap){
+          const gap=el('tr','trace-summary-gap');
+          const text=el('td','',`実際に取得した行のうち ${page.omitted} 行を表示省略`);
+          text.colSpan=headings.children.length;
+          gap.append(text);
+          body.append(gap);
+        }
         const tr=el('tr');
         tr.dataset.seq=row.seq;
         tr.dataset.result=row.condition===null?'not-evaluated':row.condition?'yes':'no';
@@ -264,9 +284,11 @@ const TraceTableView = (() => {
       scroll.append(table);
       slot.replaceChildren(scroll);
       if(children.childNodes.length) slot.append(children);
-      amount.textContent=(page.start+1)+'–'+(page.start+page.rows.length)+' / '+n+' 行を表示';
-      previous.disabled=index===0;
-      next.disabled=last.disabled=page.start+page.rows.length>=n;
+      if(!summarized){
+        amount.textContent=(page.start+1)+'–'+(page.start+page.rows.length)+' / '+n+' 行を表示';
+        previous.disabled=index===0;
+        next.disabled=last.disabled=page.start+page.rows.length>=n;
+      }
       if(!initial) focus(scroll);
     }
 
@@ -290,7 +312,7 @@ const TraceTableView = (() => {
     return section;
   }
 
-  function render(record, sourceText, isCurrent, onFailure, onStep){
+  function render(record, sourceText, isCurrent, onFailure, onStep, partial = false){
     const model=TraceNotebook.create(record,sourceText);
     if(!model?.roots.length) return null;
 
@@ -298,7 +320,7 @@ const TraceTableView = (() => {
     region.setAttribute('role','region');
     region.setAttribute('aria-label','TRACE TABLE');
     region.tabIndex=-1;
-    const view={model,onStep,disclosureId:0,
+    const view={model,onStep,partial,disclosureId:0,
       isCurrent:()=>region.isConnected && isCurrent(region),
       perform(action){
         if(!view.isCurrent()) return;
