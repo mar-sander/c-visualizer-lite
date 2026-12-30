@@ -745,7 +745,7 @@ function findClosingParenOutsideCharacter(code, openIndex){
 }
 
 // forヘッダを、初期化・条件・更新の3要素へ分けて構造として保持します。
-function parseForHeader(structuralCode, {clauseRanges = false, allowIdentifierUpdate = true} = {}){
+function parseForHeader(structuralCode, {clauseRanges = false, allowIdentifierUpdate = true, separateBody = false} = {}){
   const code = String(structuralCode).trim();
   const forMatch = code.match(/^for\b/);
   if(!forMatch){
@@ -766,7 +766,7 @@ function parseForHeader(structuralCode, {clauseRanges = false, allowIdentifierUp
   const tail = code.slice(closeIndex + 1).trim();
   const compactTail = tail.replace(/\s/g, '');
   const inlineEmptyBody = compactTail === '{}';
-  if(tail !== '{' && !inlineEmptyBody){
+  if(tail !== '{' && !inlineEmptyBody && !(separateBody && tail === '')){
     return {
       ok:false,
       error:'現在のVisualizerでは、for文の開き波かっこをヘッダと同じ行に書き、本体を波かっこで囲んでください。'

@@ -376,7 +376,7 @@ const FunctionExecutionCore = (() => {
             }else checkCondition(condition,marker,'if条件');
             cursor=skipSpace(end+1);
           }
-          const part=parseBlock(cursor,depth,inLoop);
+          const part=parseControlledBody(cursor,depth,inLoop);
           branches.push({...marker,condition,plan,body:part.body});
           cursor=skipSpace(part.end);
           if(fallback || !/^else\b/.test(masked.slice(cursor))) break;
@@ -387,8 +387,12 @@ const FunctionExecutionCore = (() => {
       }
       function parseFor(begin, depth){
         const open=skipSpace(begin+3), close=balanced(open,'(',')');
-        const bodyOpen=skipSpace(close+1), node=nodeAt(begin,bodyOpen+1);
-        const header=parseForHeader(masked.slice(begin,bodyOpen+1),{clauseRanges:true,allowIdentifierUpdate:false});
+        const bodyOpen=skipSpace(close+1);
+        const braced=masked[bodyOpen]==='{';
+        const headerEnd=braced?bodyOpen+1:close+1;
+        const node=nodeAt(begin,headerEnd);
+        const header=parseForHeader(masked.slice(begin,headerEnd),
+          {clauseRanges:true,allowIdentifierUpdate:false,separateBody:!braced});
         if(!header.ok) fault('FOR_HEADER',header.error,node,'validation');
         const parts=header.ranges.map(part=>nodeAt(begin+part.start,begin+part.end));
         const assignment=(part, name, expr)=>({...part,kind:'assign',name,expr});
@@ -409,20 +413,26 @@ const FunctionExecutionCore = (() => {
         checkWrite(init);
         checkCondition(condition.expr,condition);
         checkWrite(update);
-        const block=parseBlock(bodyOpen,depth,true);
+        const block=parseControlledBody(bodyOpen,depth,true);
         return {...nodeAt(begin,block.end),kind:'for',init,condition,update,body:block.body};
       }
-      function parseBlock(open,depth,inLoop){
-        if(masked[open]!=='{') fault('BLOCK_FORM','本体を波かっこで囲んでください。',nodeAt(open,open+1),'validation');
+      function parseControlledBody(open,depth,inLoop){
         if(depth>=12) fault('CONTROL_DEPTH','制御構造の入れ子は12階層までです。',nodeAt(open,open+1),'validation',true);
-        const close=balanced(open,'{','}');
-        return {body:parseSequence(open+1,close,depth+1,inLoop),end:close+1};
+        if(masked[open]==='{'){
+          const close=balanced(open,'{','}');
+          return {body:parseSequence(open+1,close,depth+1,inLoop),end:close+1};
+        }
+        if(open>=range.end.offset || [';', '}'].includes(masked[open])){
+          fault('BLOCK_FORM','本体に対応する文を書いてください。',nodeAt(open,open+1),'validation');
+        }
+        const statement=parseStatement(open,range.end.offset,depth+1,inLoop);
+        return {body:[statement],end:statement.end};
       }
       function parseTestLoop(begin, depth, postTest){
         const kind=postTest?'do-while':'while';
         let keyword=begin, block;
         if(postTest){
-          block=parseBlock(skipSpace(begin+2),depth,true);
+          block=parseControlledBody(skipSpace(begin+2),depth,true);
           keyword=skipSpace(block.end);
           if(!/^while\b/.test(masked.slice(keyword))) fault('DO_TAIL','doの末尾にwhile(条件);が必要です。',nodeAt(keyword,keyword+1),'validation');
         }
@@ -431,7 +441,7 @@ const FunctionExecutionCore = (() => {
         checkCondition(condition.expr,condition);
         const next=skipSpace(close+1);
         if(postTest && masked[next]!==';') fault('DO_TAIL','do-whileの末尾にセミコロンが必要です。',condition,'validation');
-        if(!postTest) block=parseBlock(next,depth,true);
+        if(!postTest) block=parseControlledBody(next,depth,true);
         const end=postTest?next+1:block.end;
         return {...nodeAt(begin,end),kind,condition,body:block.body};
       }
@@ -547,27 +557,30 @@ const FunctionExecutionCore = (() => {
         if(context && context!==node.kind) fault('CALL_CONTEXT','呼出を置ける式を確認してください。',node,'validation');
         return node;
       }
+      function parseStatement(cursor,end,depth,inLoop){
+        const rest=masked.slice(cursor,end);
+        let node;
+        if(/^do\b/.test(rest)) node=parseTestLoop(cursor,depth,true);
+        else if(/^while\b/.test(rest)) node=parseTestLoop(cursor,depth,false);
+        else if(/^for\b/.test(rest)) node=parseFor(cursor,depth);
+        else if(/^if\b/.test(rest)) node=parseBranch(cursor,depth,inLoop);
+        else{
+          const token=/'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"|[;{}]/g;
+          let finish;
+          for(const match of rest.matchAll(token)){
+            if(match[0]===';'){finish=cursor+match.index+1;break;}
+            if(match[0]==='{' || match[0]==='}') break;
+          }
+          if(finish===undefined) fault('STATEMENT_SYNTAX','文末のセミコロンまたは対応する本文がありません。',nodeAt(cursor,end),'validation');
+          node=parse(cursor,finish,depth,inLoop);
+        }
+        if(++budget.count>limits.statements) fault('STATEMENT_LIMIT','本文の文数が開発用上限を超えています。',node,'validation',true);
+        return node;
+      }
       function parseSequence(begin,end,depth,inLoop){
         const statements=[];
         for(let cursor=skipSpace(begin);cursor<end;cursor=skipSpace(statements.at(-1).end)){
-          const rest=masked.slice(cursor,end);
-          let node;
-          if(/^do\b/.test(rest)) node=parseTestLoop(cursor,depth,true);
-          else if(/^while\b/.test(rest)) node=parseTestLoop(cursor,depth,false);
-          else if(/^for\b/.test(rest)) node=parseFor(cursor,depth);
-          else if(/^if\b/.test(rest)) node=parseBranch(cursor,depth,inLoop);
-          else{
-            const token=/'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"|[;{}]/g;
-            let finish;
-            for(const match of rest.matchAll(token)){
-              if(match[0]===';'){finish=cursor+match.index+1;break;}
-              if(match[0]==='{' || match[0]==='}') break;
-            }
-            if(finish===undefined) fault('STATEMENT_SYNTAX','文末のセミコロンまたは対応する本文がありません。',nodeAt(cursor,end),'validation');
-            node=parse(cursor,finish,depth,inLoop);
-          }
-          if(++budget.count>limits.statements) fault('STATEMENT_LIMIT','本文の文数が開発用上限を超えています。',node,'validation',true);
-          statements.push(node);
+          statements.push(parseStatement(cursor,end,depth,inLoop));
         }
         return statements;
       }

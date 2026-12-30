@@ -310,6 +310,8 @@ const FunctionPreflight = (() => {
       const statementStarts = new Map([[open, open + 1]]);
       const locals = [];
       const nestedHeaders = new Set();
+      const singleDoTails = new Set();
+      const singleBodyStarts = new Set();
       function enclosingCurly(index){
         let parent = parents[index];
         while(parent >= 0 && value(parent) !== '{') parent = parents[parent];
@@ -348,7 +350,7 @@ const FunctionPreflight = (() => {
         for(let parent=parents[index];parent>curly;parent=parents[parent]){
           if(parents[parent]!==curly || value(parent)!=='(') continue;
           const end=pairs.get(parent), owner=value(parent-1);
-          if(owner==='if' && value(end+1)==='{'){
+          if(owner==='if' && (value(end+1)==='{' || singleBodyStarts.has(end+1))){
             const range=safeCallExpression(parent+1,end,index,callEnd,true);
             return range && {kind:'condition',range};
           }
@@ -369,27 +371,65 @@ const FunctionPreflight = (() => {
         const range=safeCallExpression(start+3,end,index,callEnd,true);
         return range && {kind:'declare',range};
       }
+      // Return the token just after one statement; do not infer boundaries from indentation.
+      function statementEnd(start, depth=0){
+        if(start>=close || depth>=12) return null;
+        const keyword=value(start);
+        if(keyword==='{') return pairs.get(start)+1;
+        if(keyword==='do'){
+          const tail=statementEnd(start+1,depth+1);
+          if(tail===null || value(tail)!=='while' || value(tail+1)!=='(') return null;
+          const semicolon=pairs.get(tail+1)+1;
+          return value(semicolon)===';' ? semicolon+1 : null;
+        }
+        if(['if','for','while'].includes(keyword)){
+          if(value(start+1)!=='(') return null;
+          const end=statementEnd(pairs.get(start+1)+1,depth+1);
+          if(keyword==='if' && end!==null && value(end)==='else'){
+            return statementEnd(end+1,depth+1);
+          }
+          return end;
+        }
+        if(['else',';','}'].includes(keyword)) return null;
+        for(let cursor=start;cursor<close;cursor++){
+          const token=value(cursor);
+          if(token===';') return cursor+1;
+          if(token==='{' || token==='}') return null;
+          if(token==='(' || token==='[') cursor=pairs.get(cursor);
+        }
+        return null;
+      }
+
       // トークン境界で形を限定し、本文の式も実行せずに検査します。
       function supportedFor(index, start){
         if(!allowSubfunctionFor || index!==start ||
           value(index+1)!=='(' || typeof parseForHeader!=='function' ||
           typeof parseFunctionForStatement!=='function' || typeof codeWithoutComments!=='function') return false;
         const blockOpen=pairs.get(index+1)+1;
-        if(value(blockOpen)!=='{') return false;
-        const blockEnd=pairs.get(blockOpen);
-        const header=parseForHeader(codeWithoutComments(raw(index,blockOpen+1)),{allowIdentifierUpdate:false});
+        const braced=value(blockOpen)==='{';
+        const header=parseForHeader(codeWithoutComments(raw(index,blockOpen+(braced?1:0))),
+          {allowIdentifierUpdate:false,separateBody:!braced});
         if(!header.ok || !inspectConditionalExpressionSyntax(header.initialization.expression) ||
           !inspectConditionalExpressionSyntax(header.condition) ||
           header.update.type==='assignment' && !inspectConditionalExpressionSyntax(header.update.expression)) return false;
+        function validBodyStatement(first,end){
+          const text=codeWithoutComments(raw(first,end));
+          if(typeof parseScanfStatement==='function' && parseScanfStatement(text)) return true;
+          const statement=parseFunctionForStatement(text);
+          return !!statement && !TYPES.has(statement.name) && !NON_CALLS.has(statement.name) &&
+            (statement.kind!=='assign' || inspectConditionalExpressionSyntax(statement.expr));
+        }
+        if(!braced){
+          const end=statementEnd(blockOpen);
+          return end!==null && validBodyStatement(blockOpen,end);
+        }
+        const blockEnd=pairs.get(blockOpen);
         let first=blockOpen+1;
         for(let token=first;token<blockEnd;token++){
           if(parents[token]!==blockOpen) continue;
           if(['{','}','[',']'].includes(value(token))) return false;
           if(value(token)!==';') continue;
-          const statement=parseFunctionForStatement(codeWithoutComments(raw(first,token+1)));
-          if(typeof parseScanfStatement==='function' && parseScanfStatement(codeWithoutComments(raw(first,token+1)))){first=token+1;continue;}
-          if(!statement || TYPES.has(statement.name) || NON_CALLS.has(statement.name) ||
-            statement.kind==='assign' && !inspectConditionalExpressionSyntax(statement.expr)) return false;
+          if(!validBodyStatement(first,token+1)) return false;
           first=token+1;
         }
         return first===blockEnd;
@@ -402,9 +442,11 @@ const FunctionPreflight = (() => {
             const owner=value(parent-1),end=pairs.get(parent);
             if(owner==='scanf')return false;
             if(owner==='for'){
-              if(value(end+1)!=='{' || typeof parseForHeader!=='function' ||
+              const braced=value(end+1)==='{';
+              if((!braced && !singleBodyStarts.has(end+1)) || typeof parseForHeader!=='function' ||
                 typeof codeWithoutComments!=='function') return false;
-              const header=parseForHeader(expressionSource(parent-1,end+2),{allowIdentifierUpdate:fn.name==='main'});
+              const header=parseForHeader(expressionSource(parent-1,end+(braced?2:1)),
+                {allowIdentifierUpdate:fn.name==='main',separateBody:!braced});
               return header.ok &&
                 inspectConditionalExpressionSyntax(header.initialization.expression) &&
                 inspectConditionalExpressionSyntax(header.condition,fn.name==='main') &&
@@ -416,7 +458,7 @@ const FunctionPreflight = (() => {
           }
         }
         const curly=enclosingCurly(index);let start=index,end=index;
-        while(start>curly+1){
+        while(start>curly+1 && !singleBodyStarts.has(start)){
           const previous=start-1;
           if(value(previous)===';' && parents[previous]===curly)break;
           if(value(previous)==='}' && enclosingCurly(previous)===curly)break;
@@ -468,9 +510,18 @@ const FunctionPreflight = (() => {
           let end = index + 1;
           let block = null;
           if(value(end) === '(') end = pairs.get(end) + 1;
+          if(['if','else','while','for','do'].includes(ch) && value(end)!=='{' &&
+            statementEnd(end)!==null) singleBodyStarts.add(end);
           if(value(end) === '{'){
             block = tokenRange(end, pairs.get(end) + 1);
             end = pairs.get(end) + 1;
+          }else if(ch === 'do'){
+            const tail=statementEnd(end);
+            if(tail!==null && value(tail)==='while'){
+              singleDoTails.add(tail);
+              block=tokenRange(end,tail);
+              end=tail;
+            }
           }else if(ch === 'return'){
             while(end < close && value(end) !== ';' && value(end) !== '}'){
               if(['(', '['].includes(value(end))) end = pairs.get(end);
@@ -482,12 +533,14 @@ const FunctionPreflight = (() => {
           const withinDo = fn.structures.some(item=>item.kind==='do' && item.bodyRange &&
             item.bodyRange.start.offset<tokens[index].range.start.offset &&
             item.bodyRange.end.offset>=tokens[index].range.start.offset);
-          const doTail = ch==='while' && (value(index-1)==='}' && value(pairs.get(index-1)-1)==='do');
+          const doTail = ch==='while' && (singleDoTails.has(index) ||
+            value(index-1)==='}' && value(pairs.get(index-1)-1)==='do');
           const hasDoChild = ch==='for' && block && tokens.some(t=>t.value==='do' &&
             t.range.start.offset>block.start.offset && t.range.end.offset<block.end.offset);
           // The execution core validates every expression and block before the first call.
-          const directWhile = ch==='while' && curly===open && index===start && block &&
-            value(index+1)==='(' && pairs.get(index+1)>index+2;
+          const directWhile = ch==='while' && curly===open && index===start &&
+            value(index+1)==='(' && pairs.get(index+1)>index+2 &&
+            (block || statementEnd(end)!==null);
           if(fn.name !== 'main' && (ch==='switch' || ch==='while' && !withinDo && !doTail && !directWhile ||
             ch==='for' && !(allowSubfunctionFor && (withinDo || hasDoChild || supportedFor(index,start))))) diagnose('FUNCTION_CONTROL_UNSUPPORTED', 'サブ関数内のループ等は初期実行範囲外です。', tokens[index].range, 'UNSUPPORTED');
         }
