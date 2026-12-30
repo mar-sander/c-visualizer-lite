@@ -111,18 +111,23 @@ const LiteTraceCore = (() => {
   }
 
   function checkEnvelope(doc){
-    if(!shape(doc,['schema','runId','revision','codeGeneration','inputGeneration','route','events','flow','execution','coverage','budget']) ||
+    if(!shape(doc,['schema','runId','revision','codeGeneration','inputGeneration','route','events','flow','execution','coverage','budget'],['sourceLineCounts']) ||
       doc.schema !== SCHEMA || doc.route !== 'normal' || !integer(doc.runId,1,Number.MAX_SAFE_INTEGER) ||
       !['revision','codeGeneration','inputGeneration'].every(key => integer(doc[key],0,Number.MAX_SAFE_INTEGER)) ||
       !Array.isArray(doc.events) || doc.events.length > LIMITS.events || !Array.isArray(doc.flow) || doc.flow.length > MAX_FLOW){
       invalid('envelope');
     }
-    const {coverage,execution,budget} = doc;
+    const {coverage,execution,budget,sourceLineCounts} = doc;
+    if(own(doc,'sourceLineCounts') && (!Array.isArray(sourceLineCounts) ||
+      !integer(sourceLineCounts.length,1,2000) ||
+      sourceLineCounts.some(count=>!integer(count,1,60000)))) invalid('source line map');
+    const lineLimit=sourceLineCounts ? sourceLineCounts.reduce((a,b)=>a+b,0) : 2000;
+    if(lineLimit>60000) invalid('source line map');
     if(!shape(coverage,['complete','afterSeq','reason']) || coverage.afterSeq !== doc.events.length ||
       !(coverage.complete === true && coverage.reason === null || coverage.complete === false && CUTOFFS.has(coverage.reason))) invalid('coverage');
     if(!shape(execution,['state'],['reason','line','resource','limit','attempted']) ||
       !STATES.has(execution.state) || own(execution,'reason') && !text(execution.reason,80) ||
-      own(execution,'line') && !integer(execution.line,1,2000)) invalid('execution');
+      own(execution,'line') && !integer(execution.line,1,lineLimit)) invalid('execution');
     const needsReason=['waiting-input','error','safety-stop'].includes(execution.state);
     if(needsReason !== own(execution,'reason') || needsReason !== own(execution,'line') ||
       (execution.state==='waiting-input' && execution.reason!=='scanf') ||
@@ -140,6 +145,7 @@ const LiteTraceCore = (() => {
     if(coverage.reason==='event-cap' && budget.events!==budget.limits.events ||
        coverage.reason==='cell-cap' && budget.limits.cells-budget.cells>=100 ||
        coverage.reason==='byte-cap' && budget.limits.bytes-budget.bytes>=MAX_EVENT_BYTES) invalid('cutoff budget');
+    return lineLimit;
   }
 
   // Only resolved destinations (e.g. a[2]) can match a declared cell.
@@ -246,12 +252,12 @@ const LiteTraceCore = (() => {
     return same(cell,{state:'value',value:valueOf(stored)});
   }
 
-  function applyControl(event,stack,visits){
+  function applyControl(event,stack,visits,lineLimit){
     const {kind,line,path} = event;
     if(kind === 'loop-enter'){
       const parent = stack.at(-1);
       if(!shape(event.loop,['id','kind','header','end','parent','parentIteration']) || event.loop.id !== visits+1 ||
-        !['while','for','do-while'].includes(event.loop.kind) || line !== event.loop.header || !integer(event.loop.end,line,2000) ||
+        !['while','for','do-while'].includes(event.loop.kind) || line !== event.loop.header || !integer(event.loop.end,line,lineLimit) ||
         event.loop.parent !== (parent?.id ?? null) || event.loop.parentIteration !== (parent?.iteration ?? null) ||
         parent && (parent.phase !== 'body' ||
           line <= parent.header || event.loop.end >= parent.end)) invalid('loop parent/visit');
@@ -305,7 +311,8 @@ const LiteTraceCore = (() => {
   }
 
   function inspect(doc){
-    checkEnvelope(doc);
+    const lineLimit=checkEnvelope(doc);
+    const lineMap=doc.sourceLineCounts?.flatMap((count,index)=>Array(count).fill(index+1));
     const state = new Map(), arrays = new Map(), stack = [], originals = new Set(), flow = new Map();
     const headers = new Set(), closedIterations = new Map(), forEntries = new Map();
     let visits = 0, usedBytes = 0, cells = 0, previousStep = 0, outputLength = 0, inputOrdinal = 0;
@@ -313,7 +320,7 @@ const LiteTraceCore = (() => {
     for(const [index,event] of doc.events.entries()){
       if(!shape(event,['seq','line','kind','path'],['originalStep','writes','delta','accesses','accessOrder',
         'decision','stdout','input','request','loop','reason','iteration','computation','initialization','math','cast']) ||
-        !KINDS.has(event.kind) || event.seq !== index+1 || !integer(event.line,1,2000) ||
+        !KINDS.has(event.kind) || event.seq !== index+1 || !integer(event.line,1,lineLimit) ||
         !Array.isArray(event.path) || event.path.length > 3 || event.path.some(part=>
           !shape(part,['id','iteration']) || !integer(part.id,1,LIMITS.events) ||
           !(part.iteration === null || integer(part.iteration,1,500)))) invalid('event shape or order');
@@ -366,7 +373,7 @@ const LiteTraceCore = (() => {
         if(event.decision.result && (event.decision.next==='limit')!==(entered===500)) invalid('loop safety count');
       }
       const closing = event.kind === 'loop-exit' ? stack.at(-1) : null;
-      visits = applyControl(event,stack,visits);
+      visits = applyControl(event,stack,visits,lineLimit);
       if(event.kind==='loop-enter') {
         headers.add(event.loop.kind+':'+event.line);
       }
@@ -404,7 +411,7 @@ const LiteTraceCore = (() => {
         const range = link.omission;
         if(!shape(link,['display','omission']) || !shape(range,['kind','first','last','sourceLine']) ||
           !['for','while'].includes(range.kind) || range.first!==4 ||
-          !integer(range.last,6,499) || !integer(range.sourceLine,1,2000)) invalid('FLOW omission');
+          !integer(range.last,6,499) || !integer(range.sourceLine,1,lineLimit)) invalid('FLOW omission');
         const key=range.kind+':'+range.sourceLine;
         if(!headers.has(key)) invalid('FLOW omission');
         if(doc.coverage.complete){
@@ -425,7 +432,7 @@ const LiteTraceCore = (() => {
       requests.sort((a,b)=>b-a);
       if(requests.some((last,index)=>!(candidates[index]>last))) invalid('FLOW omission visit');
     }
-    return {flow, known:new Set(state.keys()), arrayLengths:arrays};
+    return {flow, known:new Set(state.keys()), arrayLengths:arrays,lineMap};
   }
 
   function finish(doc){
@@ -445,6 +452,16 @@ const LiteTraceCore = (() => {
     return record(doc) && VALID.has(doc);
   }
 
+  function originalLine(doc,line){
+    return VALID.get(doc)?.lineMap?.[line-1] ?? line;
+  }
+  function displayLoop(doc,loop){
+    return doc.sourceLineCounts ? {...loop,header:originalLine(doc,loop.header),end:originalLine(doc,loop.end)} : loop;
+  }
+  function displayExecution(doc){
+    return doc.sourceLineCounts && own(doc.execution,'line')
+      ? Object.freeze({...doc.execution,line:originalLine(doc,doc.execution.line)}) : doc.execution;
+  }
   function project(doc,{table='statements',columns=[],fromSeq=1,toSeq=LIMITS.events,limit=LIMITS.events}={}){
     if(!isRecord(doc)) invalid('use parse for external data');
     const details=VALID.get(doc);
@@ -491,13 +508,14 @@ const LiteTraceCore = (() => {
       if(table === 'statements'){
         if(selected){
           const display=details.flow.get(event.originalStep);
-          rows.push({...event,before,after:pick(),flow:display ? {state:'visible',step:display} :
+          rows.push({...event,line:originalLine(doc,event.line),
+            ...(event.loop ? {loop:displayLoop(doc,event.loop)} : {}),before,after:pick(),flow:display ? {state:'visible',step:display} :
             {state:event.originalStep ? 'omitted-from-flow' : 'no-flow-step'}});
         }
         continue;
       }
       const visit=event.path.at(-1)?.id;
-      if(event.kind === 'loop-enter') loops.set(visit,{meta:event.loop,row:null});
+      if(event.kind === 'loop-enter') loops.set(visit,{meta:displayLoop(doc,event.loop),row:null});
       const loop=loops.get(visit);
       if(!loop) continue;
       if(loop.meta.kind === 'do-while'){
@@ -556,9 +574,9 @@ const LiteTraceCore = (() => {
       }
     }
     return freezeTree({schema:'lite-trace-table/1',table,runId:doc.runId,revision:doc.revision,
-      execution:doc.execution,coverage:doc.coverage,range:{fromSeq,toSeq,limit,truncated:rowCount<matchingRows},rows});
+      execution:displayExecution(doc),coverage:doc.coverage,range:{fromSeq,toSeq,limit,truncated:rowCount<matchingRows},rows});
   }
 
-  return Object.freeze({SCHEMA,LIMITS,MAX_DOCUMENT_BYTES,MAX_EVENT_BYTES,MAX_FLOW,MAX_CELLS,bytes,valueOf,checkLimits,parse,finish,project,isRecord,matchesInput});
+  return Object.freeze({SCHEMA,LIMITS,MAX_DOCUMENT_BYTES,MAX_EVENT_BYTES,MAX_FLOW,MAX_CELLS,bytes,valueOf,checkLimits,parse,finish,project,isRecord,matchesInput,originalLine,displayExecution});
 })();
 if(typeof module === 'object' && module.exports) module.exports = LiteTraceCore;

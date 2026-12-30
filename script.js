@@ -2197,6 +2197,132 @@ function consumeScanfInput(lines, cursor, {specifier,name,targetType}, lineNo, o
   }};
 }
 
+// The normal interpreter consumes one statement per internal line. Insert only
+// structural boundaries; statements, offsets and original editor lines stay intact.
+function normalizeControlledSource(source){
+  const masked=codeWithoutComments(source);
+  const sourceLines=source.split('\n');
+  const main=findMainExecutionRange(masked.split('\n'));
+  if(!main?.closed) return null;
+  const offsets=[0];
+  for(const line of sourceLines) offsets.push(offsets.at(-1)+line.length+1);
+  const first=offsets[main.openIndex], last=offsets[main.endIndex+1];
+  const tokens=[];
+  const lex=/"(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*'|[A-Za-z_]\w*|[^\s]/g;
+  for(const part of masked.slice(first,last).matchAll(lex)){
+    const value=part[0], start=first+part.index;
+    if(value==='"' || value==="'") return null;
+    tokens.push({value,start,end:start+value.length});
+  }
+  const stack=[], pairs=new Map(), closing={'(':')','[':']','{':'}'};
+  for(const [index,{value}] of tokens.entries()){
+    if(Object.hasOwn(closing,value)) stack.push(index);
+    else if([')',']','}'].includes(value)){
+      const open=stack.pop();
+      if(closing[tokens[open]?.value]!==value) return null;
+      pairs.set(open,index);
+    }
+  }
+  if(stack.length) return null;
+  const edits=new Map(), suppressed=new Set();
+  const value=index=>tokens[index]?.value;
+  const sameLine=(left,right)=>!masked.slice(left,right).includes('\n');
+  function edit(at,text){
+    if(!edits.has(at)) edits.set(at,[]);
+    edits.get(at).push(text);
+  }
+  function compound(start,depth,controlled){
+    const close=pairs.get(start);
+    let count=0;
+    for(let cursor=start+1;cursor<close;count++){
+      cursor=statement(cursor,close,depth);
+      if(cursor===null) return null;
+    }
+    if(controlled && count===1){
+      if(sameLine(tokens[start].end,tokens[start+1].start)) edit(tokens[start].end,'\n');
+      if(sameLine(tokens[close-1].end,tokens[close].start)) edit(tokens[close].start,'\n');
+    }
+    return close+1;
+  }
+  function body(header,start,end,depth){
+    if(start>=end) return null;
+    if(value(start)==='{') return compound(start,depth,true);
+    if(value(start)===';' || value(start)==='else' || value(start)==='}') return null;
+    // A declaration is not a single C statement; never give it a new scope.
+    if(/^(?:int|float|double|char|void|short|long|unsigned|signed|const|volatile|enum|struct|union|typedef|static|extern|register|auto)$/.test(value(start))) return null;
+    const next=statement(start,end,depth);
+    if(next===null) return null;
+    const opening=tokens[header].end, closing=tokens[next-1].end;
+    edit(opening,' {');
+    if(sameLine(opening,tokens[start].start)) edit(opening,'\n');
+    edit(closing,'\n}');
+    if(next<=end && tokens[next] && sameLine(closing,tokens[next].start)){
+      // Closing edits at this offset are emitted inside-out, before this break.
+      edit(closing,null);
+    }
+    return next;
+  }
+  function statement(start,end,depth){
+    const kind=value(start);
+    if(start>=end || depth>64 || kind==='else') return null;
+    if(kind==='{') return compound(start,depth+1,false);
+    if(kind==='do'){
+      const tail=body(start,start+1,end,depth+1);
+      if(tail===null || value(tail)!=='while' || value(tail+1)!=='(') return null;
+      const semicolon=pairs.get(tail+1)+1;
+      return semicolon<end && value(semicolon)===';' ? semicolon+1 : null;
+    }
+    if(['if','for','while'].includes(kind)){
+      let head=start;
+      while(true){
+        if(value(head+1)!=='(') return null;
+        const close=pairs.get(head+1);
+        const next=body(close,close+1,end,depth+1);
+        if(next===null || kind!=='if' || value(next)!=='else') return next;
+        if(value(next+1)!=='if') return body(next,next+1,end,depth+1);
+        if(!sameLine(tokens[next].end,tokens[next+1].start)){
+          // Keep the chain at the if's original location even if else was on an earlier line.
+          for(let i=tokens[next].start;i<tokens[next].end;i++) suppressed.add(i);
+          edit(tokens[next+1].start,'else ');
+        }
+        head=next+1;
+      }
+    }
+    for(let i=start;i<end;i++){
+      if(value(i)===';') return i+1;
+      if(value(i)==='{' && ['switch'].includes(kind)) return pairs.get(i)+1;
+      if(pairs.has(i)) i=pairs.get(i);
+    }
+    return null;
+  }
+  const open=tokens.findIndex(t=>t.value==='{');
+  if(open<0 || compound(open,0,false)===null || !edits.size) return null;
+
+  const lines=[], lineMap=[], originalText=[];
+  let original=1, current='', authored='';
+  function newline(){
+    lines.push(current);
+    lineMap.push(original);
+    originalText.push(authored);
+    current=authored='';
+  }
+  for(let i=0;i<=source.length;i++){
+    const additions=edits.get(i);
+    if(additions){
+      for(const addition of additions){
+        if(addition===null) continue;
+        for(const ch of addition) if(ch==='\n') newline(); else current+=ch;
+      }
+      if(additions.includes(null)) newline();
+    }
+    if(i===source.length) break;
+    if(source[i]==='\n'){newline(); original++;}
+    else {current+=suppressed.has(i)?' ':source[i];authored+=source[i];}
+  }
+  newline();
+  return {lines,lineMap,originalText};
+}
+
 function visualizeCode(trace = null){
   return SafeMathBuiltins.withBudget(() => visualizeCodeUnchecked(trace));
 }
@@ -2224,8 +2350,13 @@ function visualizeCodeUnchecked(trace = null){
   const scanfValues = String(scanfInput?.value || '')
     .replace(/\r\n/g, '\n')
     .split('\n');
-  const lines = code.split('\n');
-  const executableLines = codeWithoutComments(code).split('\n');
+  const originalLines = code.split('\n');
+  const normalized = normalizeControlledSource(code);
+  const lines = normalized?.lines ?? originalLines;
+  const executableLines = normalized ? codeWithoutComments(lines.join('\n')).split('\n')
+    : codeWithoutComments(code).split('\n');
+  const sourceLine = slot => slot == null ? slot : normalized?.lineMap[slot-1] ??
+    (normalized && slot===lines.length+1 ? originalLines.length+1 : slot);
   const mainRange = findMainExecutionRange(executableLines);
   const analysis = {};
   const hints = [];
@@ -2273,7 +2404,7 @@ function visualizeCodeUnchecked(trace = null){
   function addHint(list, lineNo, title, text){
     recordingLine = lineNo || recordingLine;
     chargeRecording('metadataCharacters', 2*(title.length + text.length) + 160);
-    const prefix = lineNo ? `${lineNo}行目：` : '';
+    const prefix = lineNo ? `${sourceLine(lineNo)}行目：` : '';
     list.push(`<div class="warning-line"><strong>${prefix}${title}</strong><br>${text}</div>`);
     (list.diagnostics ??= []).push({lineNo:lineNo ?? null,title,message:text});
   }
@@ -2707,7 +2838,7 @@ function visualizeCodeUnchecked(trace = null){
       const skipped = loopControl.kind === 'for' ? '残りの本体と、このforの更新式は実行しません。'
         : loopControl.kind === 'do-while' ? '残りの本体と、このdo-whileの後判定は実行しません。'
           : '残りの本体と、このwhileの次の条件判定は実行しません。';
-      const message = `${escapeHtml(reason)}。breakを実行しました。${loopControl.headerLineNo}～${loopControl.endLineNo}行目の${loopControl.kind}だけを終了し、${loopControl.nextLineNo}行目以降へ進みます。${skipped}`;
+      const message = `${escapeHtml(reason)}。breakを実行しました。${sourceLine(loopControl.headerLineNo)}～${sourceLine(loopControl.endLineNo)}行目の${loopControl.kind}だけを終了し、${sourceLine(loopControl.nextLineNo)}行目以降へ進みます。${skipped}`;
       addAnalysis(analysis, lineNo, message);
       addStepWithExtra({stepKind:'loop-break', breakDecision:{...loopControl, conditions, breakLineNo:lineNo,exitReason:'break', skipsUpdate:loopControl.kind === 'for', skipsNextCondition:true}}, lineNo, message);
       
@@ -4013,7 +4144,7 @@ function visualizeCodeUnchecked(trace = null){
       if(nested){
         addAnalysis(analysis, lineNo, `入れ子のif文の条件 <code>${escapeHtml(node.condition)}</code> を評価できませんでした。${skippedTarget}は実行せず、外側の処理へ戻ります。`);
       }else{
-        const outerSkippedTarget = node.hasElse ? 'if側とelse側' : '波かっこの中';
+        const outerSkippedTarget = node.hasElse ? 'if側とelse側' : normalized ? 'ifの本体' : '波かっこの中';
         addAnalysis(analysis, lineNo, `if文の条件 <code>${escapeHtml(node.condition)}</code> を評価できませんでした。${outerSkippedTarget}の処理は実行しません。`);
       }
       addHint(hints, lineNo, `${scopePrefix}if文の条件を評価できません`, escapeHtml(result.error));
@@ -4073,7 +4204,8 @@ function visualizeCodeUnchecked(trace = null){
         ? (conditionMet
           ? 'if側の処理を実行し、else側は実行しません。'
           : 'if側は実行せず、else側の処理を実行します。')
-        : (conditionMet ? '波かっこの中の処理を実行します。' : '波かっこの中の処理は実行しません。');
+        : normalized ? (conditionMet ? 'ifの本体を実行します。' : 'ifの本体は実行しません。')
+          : (conditionMet ? '波かっこの中の処理を実行します。' : '波かっこの中の処理は実行しません。');
       if(nested){
         addAnalysis(analysis, lineNo, `入れ子のif文の条件 <code>${escapeHtml(node.condition)}</code> を判定しました。${conditionExplanation}${nestedBranchExplanation}`);
         addStep(lineNo, `入れ子のif文の条件 ${escapeHtml(node.condition)} を判定しました。${nestedBranchExplanation}`, true, resultArrayViews(result), branchDecision);
@@ -5866,8 +5998,12 @@ function visualizeCodeUnchecked(trace = null){
       ? null : FunctionPreflight.inspectFunctionStructure(code);
     const errors=catalog?.diagnostics.filter(d=>d.severity==='error') || [{line:1,message:'数学組込の事前検査を利用できません。'}];
     if(errors.length){
-      for(const error of errors){addHint(hints,error.line,'数学組込の事前検査で停止',escapeHtml(error.message));warningLines.add(error.line);}
-      executionStop={index:errors[0].line-1,stopKind:'runtime-error',reason:'数学組込を含むプログラムの事前検査に失敗したため、この行は実行されませんでした。'};
+      for(const error of errors){
+        const slot=normalized ? normalized.lineMap.indexOf(error.line)+1 || 1 : error.line;
+        addHint(hints,slot,'数学組込の事前検査で停止',escapeHtml(error.message));
+        warningLines.add(slot);
+      }
+      executionStop={index:normalized ? Math.max(0,normalized.lineMap.indexOf(errors[0].line)) : errors[0].line-1,stopKind:'runtime-error',reason:'数学組込を含むプログラムの事前検査に失敗したため、この行は実行されませんでした。'};
     }
   }
   const executionStartIndex = mainRange?.closed ? mainRange.startIndex + 1 : 0;
@@ -6061,7 +6197,7 @@ function visualizeCodeUnchecked(trace = null){
     const last = steps[steps.length-1];
     recordingStop = {stopKind:'recording-budget',resource:error.resource,limit:error.limit,attempted:error.attempted,
       lineNo:error.lineNo,lastCompletedStep:steps.length,lastCompletedLineNo:last?.lineNo ?? null};
-    const text = `総記録量の安全上限で停止しました（${NORMAL_RECORDING_LABELS[error.resource]}: 上限 ${error.limit}、要求 ${error.attempted}）。${error.lineNo}行目の未確定処理は反映していません。最後に確定した処理は${last ? `${last.lineNo}行目のSTEP` : 'ありません'}。後続は実行しません。C言語自体の制限ではありません。`;
+    const text = `総記録量の安全上限で停止しました（${NORMAL_RECORDING_LABELS[error.resource]}: 上限 ${error.limit}、要求 ${error.attempted}）。${sourceLine(error.lineNo)}行目の未確定処理は反映していません。最後に確定した処理は${last ? `${sourceLine(last.lineNo)}行目のSTEP` : 'ありません'}。後続は実行しません。C言語自体の制限ではありません。`;
     steps.push({step:steps.length+1,lineNo:error.lineNo,text,stepKind:'safety-stop',lastCompletedStep:steps.length});
     warningLines.add(error.lineNo);
     addHint(hints,error.lineNo,'総記録量の安全上限で停止',text);
@@ -6114,14 +6250,18 @@ function visualizeCodeUnchecked(trace = null){
     warningLines.add(index + 1);
   }
 
-  const previewHtml = lines.map((line, index) => {
+  const slotsBySource = normalized ? originalLines.map(()=>[]) : null;
+  if(normalized) normalized.lineMap.forEach((line,index)=>slotsBySource[line-1].push(index+1));
+  const previewHtml = originalLines.map((line, index) => {
     const lineNo = index + 1;
+    const slots = slotsBySource?.[index] ?? [lineNo];
     const classes = [
-      executedLines.has(lineNo) ? 'executed-line' : '',
-      warningLines.has(lineNo) ? 'warning-highlight' : ''
+      slots.some(slot=>executedLines.has(slot)) ? 'executed-line' : '',
+      slots.some(slot=>warningLines.has(slot)) ? 'warning-highlight' : ''
     ].filter(Boolean).join(' ');
     const safeText = escapeHtml(line) || '&nbsp;';
-    const lineAnalysis = analysis[lineNo] || [];
+    const lineAnalysis = slots.filter(slot=>!normalized || slots.length===1 || normalized.originalText[slot-1].trim())
+      .flatMap(slot=>analysis[slot] || []);
     const analysisHtml = lineAnalysis.length
       ? `<div class="line-analysis">${lineAnalysis.map(text => `<div class="line-analysis-item">${text}</div>`).join('')}</div>`
       : `<div class="line-analysis line-analysis-empty">この行の説明はまだありません。</div>`;
@@ -6211,7 +6351,7 @@ function visualizeCodeUnchecked(trace = null){
         .join('');
       return `
         <div class="step-card">
-          <strong>STEP ${item.step}</strong> <span class="dim">${item.lineNo}行目</span><br>${item.text}
+          <strong>STEP ${item.step}</strong> <span class="dim">${sourceLine(item.lineNo)}行目</span><br>${item.text}
           ${arrayViewsHtml ? `<div class="step-array-views">${arrayViewsHtml}</div>` : ''}
         </div>
       `;
@@ -6276,7 +6416,30 @@ function visualizeCodeUnchecked(trace = null){
         return title && detail ? `${title}：${detail}` : (title || detail);
       })
   };
-  return trace?.finish(window.cVisualizerLiteResult);
+  const result=window.cVisualizerLiteResult;
+  const traceRecord=trace?.finish(result,slotsBySource?.map(slots=>slots.length));
+  if(normalized){
+    const withSourceLocations=(entry,fields)=>({
+      ...entry,
+      ...Object.fromEntries(fields.filter(field=>Object.hasOwn(entry,field))
+        .map(field=>[field,sourceLine(entry[field])]))
+    });
+    result.steps=result.steps.map(step=>({
+      ...withSourceLocations(step,['lineNo']),
+      ...(step.loopDecision && {loopDecision:withSourceLocations(step.loopDecision,['headerLineNo'])}),
+      ...(step.branchDecision && {branchDecision:withSourceLocations(step.branchDecision,['chainStartLine'])}),
+      ...(step.breakDecision && {breakDecision:{
+        ...withSourceLocations(step.breakDecision,['headerLineNo','endLineNo','nextLineNo','breakLineNo']),
+        conditions:step.breakDecision.conditions.map(condition=>withSourceLocations(condition,['lineNo']))
+      }}),
+      ...(step.omittedRange && {omittedRange:withSourceLocations(step.omittedRange,['sourceLine'])}),
+      ...(step.omittedInputs && {omittedInputs:step.omittedInputs.map(input=>withSourceLocations(input,['lineNo']))})
+    }));
+    if(result.inputRequest) result.inputRequest=withSourceLocations(result.inputRequest,['lineNo']);
+    if(result.executionStop) result.executionStop=withSourceLocations(result.executionStop,['lineNo','lastCompletedLineNo']);
+    result.diagnostics=result.diagnostics.map(item=>withSourceLocations(item,['lineNo']));
+  }
+  return traceRecord;
 }
 
 initializeCodeEditor();

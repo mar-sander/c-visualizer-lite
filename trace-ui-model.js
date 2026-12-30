@@ -272,10 +272,11 @@ const TraceNotebook = (() => {
       const own = event.path.at(-1);
       if(event.kind === 'loop-enter'){
         const loop = event.loop;
+        const header=api.originalLine(record,loop.header);
         all.set(loop.id, {
-          ...loop, conditions:[], groups:new Map(), init:new Set(), update:new Set(),
+          ...loop, header, conditions:[], groups:new Map(), init:new Set(), update:new Set(),
           writes:new Set(), arrays:new Set(), exit:null,
-          code:lines[loop.header-1]?.trim() || ''
+          code:lines[header-1]?.trim() || ''
         });
         continue;
       }

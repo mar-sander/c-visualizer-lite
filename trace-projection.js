@@ -95,7 +95,7 @@ const LiteTraceProjection = (() => {
         toSeq: record.coverage.afterSeq,
         eventCount: record.events.length
       }),
-      execution: record.execution,
+      execution: reader===normal ? normal.displayExecution(record) : record.execution,
       coverage: record.coverage
     });
   }
@@ -204,6 +204,6 @@ const LiteTraceProjection = (() => {
     });
   }
 
-  return Object.freeze({getCurrentTrace, parseTrace, describeTrace, listColumns, projectTrace});
+  return Object.freeze({getCurrentTrace, parseTrace, describeTrace, listColumns, projectTrace,originalLine:normal.originalLine});
 })();
 if(typeof module === 'object' && module.exports) module.exports = LiteTraceProjection;

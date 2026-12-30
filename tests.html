@@ -623,9 +623,9 @@
         expect:{ output:'出力はまだありません。', variables:['a = 1', 'b = 1'], variablesExclude:['result ='], warningMin:1, hintsInclude:['分岐内の変数宣言は未対応'], decisions:[], executedExcludes:['int result = 1;', 'printf("続行'] }
       },
       {
-        name:'波かっこなしifを安全に停止',
+        name:'波かっこなしifの成立側を実行',
         code:`#include <stdio.h>\n\nint main(void){\n    if(1)\n        printf("WRONG\\n");\n    printf("終了\\n");\n    return 0;\n}`,
-        expect:{ output:'終了', outputExcludes:['WRONG'], warningMin:1, hintsInclude:['波かっこなしif文は未対応'], executedExcludes:['printf("WRONG'] }
+        expect:{ output:'WRONG\n終了', warningMax:0, executedIncludes:['printf("WRONG','printf("終了'] }
       },
       {
         name:'次行波かっこifを安全に停止',
@@ -643,24 +643,24 @@
         expect:{ output:'else { }', warningMax:0 }
       },
       {
-        name:'連続する波かっこなしifを安全に停止',
+        name:'波かっこなし入れ子ifの外側が偽',
         code:`#include <stdio.h>\n\nint main(void){\n    if(0)\n    if(0)\n    printf("WRONG\\n");\n    printf("終了\\n");\n    return 0;\n}`,
-        expect:{ output:'終了', outputExcludes:['WRONG'], warningMin:1, executedExcludes:['printf("WRONG'] }
+        expect:{ output:'終了', outputExcludes:['WRONG'], warningMax:0, executedExcludes:['printf("WRONG'] }
       },
       {
-        name:'同一行本文の内側ifを安全に停止',
+        name:'同一行本文の内側ifを外側の偽でスキップ',
         code:`#include <stdio.h>\n\nint main(void){\n    if(0)\n    if(1) printf("INNER\\n");\n    printf("AFTER\\n");\n    return 0;\n}`,
-        expect:{ output:'AFTER', outputExcludes:['INNER'], warningMin:1, executedExcludes:['printf("INNER'] }
+        expect:{ output:'AFTER', outputExcludes:['INNER'], warningMax:0, executedExcludes:['printf("INNER'] }
       },
       {
-        name:'内側if＋else全体を安全に停止',
+        name:'外側が偽なら内側ifとelseを両方スキップ',
         code:`#include <stdio.h>\n\nint main(void){\n    if(0)\n    if(1) printf("INNER-TRUE\\n");\n    else printf("INNER-ELSE\\n");\n    printf("終了\\n");\n    return 0;\n}`,
-        expect:{ output:'終了', outputExcludes:['INNER-TRUE', 'INNER-ELSE'], warningMin:1 }
+        expect:{ output:'終了', outputExcludes:['INNER-TRUE','INNER-ELSE'], warningMax:0, executedExcludes:['printf("INNER-TRUE','printf("INNER-ELSE'] }
       },
       {
-        name:'単独行elseの本文も安全に停止',
+        name:'外側が偽なら別行の内側elseもスキップ',
         code:`#include <stdio.h>\n\nint main(void){\n    if(0)\n    if(1)\n    printf("INNER-TRUE\\n");\n    else\n    printf("INNER-ELSE\\n");\n    printf("終了\\n");\n    return 0;\n}`,
-        expect:{ output:'終了', outputExcludes:['INNER-TRUE', 'INNER-ELSE'], warningMin:1 }
+        expect:{ output:'終了', outputExcludes:['INNER-TRUE','INNER-ELSE'], warningMax:0, executedExcludes:['printf("INNER-TRUE','printf("INNER-ELSE'] }
       },
       {
         name:'scanf・未初期化intへ正の整数入力',
@@ -997,9 +997,9 @@
         expect:{ output:'出力はまだありません。', outputExcludes:['WRONG-NEXT-BRACE'], variables:['value = 0'], variablesExclude:['i ='], warningMin:1, hintsInclude:['for文は未対応'], executedExcludes:['value = 9;', 'printf("WRONG-NEXT-BRACE', 'printf("%d'] }
       },
       {
-        name:'Stage1A 波かっこなしwhile文を拒否して後続停止',
+        name:'波かっこなしwhileは一回実行して後続へ進む',
         code:`#include <stdio.h>\n\nint main(void){\n    int value = 0;\n    while(value < 3)\n        value = 9;\n    printf("AFTER-WHILE %d\\n", value);\n    return 0;\n}`,
-        expect:{ output:'出力はまだありません。', outputExcludes:['AFTER-WHILE'], variables:['value = 0'], warningMin:1, hintsInclude:['while文は未対応'], executedExcludes:['value = 9;', 'printf("AFTER-WHILE'] }
+        expect:{ output:'AFTER-WHILE 9', variables:['value = 9'], warningMax:0, executedIncludes:['value = 9;','printf("AFTER-WHILE'] }
       },
       {
         name:'Stage1A 空文whileを拒否して後続停止',
@@ -1012,9 +1012,9 @@
         expect:{ output:'出力はまだありません。', outputExcludes:['WRONG-NESTED', 'AFTER-NESTED'], variablesExclude:['i ='], warningMin:1, hintsInclude:['for文は未対応'], executedExcludes:['printf("WRONG-NESTED', 'printf("AFTER-NESTED'] }
       },
       {
-        name:'対応if内のdo while文を安全に停止',
+        name:'if内の単一文do-whileを一回実行',
         code:`#include <stdio.h>\n\nint main(void){\n    if(1){\n        do\n            printf("WRONG-IF-DO\\n");\n        while(0);\n    }\n    printf("AFTER-IF-DO\\n");\n    return 0;\n}`,
-        expect:{ output:'AFTER-IF-DO', outputExcludes:['WRONG-IF-DO'], warningMin:1, hintsInclude:['ループの記述を確認'], executedExcludes:['printf("WRONG-IF-DO'] }
+        expect:{ output:'WRONG-IF-DO\nAFTER-IF-DO', warningMax:0, stepsInclude:['後判定'], executedIncludes:['printf("WRONG-IF-DO'] }
       },
       {
         name:'未対応制御構文の見出しでも複数文を警告',
@@ -1022,14 +1022,14 @@
         expect:{ output:'出力はまだありません。', outputExcludes:['WRONG-CONTROL-HEADER', 'AFTER-CONTROL-HEADER'], warningMin:2, hintsInclude:['while文は未対応', '1行に複数の文があります'], executedExcludes:['printf("WRONG-CONTROL-HEADER', 'printf("AFTER-CONTROL-HEADER'] }
       },
       {
-        name:'単独行elseの波かっこなし本文を実行しない',
+        name:'単独行elseはif成立時にスキップ',
         code:`#include <stdio.h>\n\nint main(void){\n    int value = 0;\n    if(value == 0){\n        value = 1;\n    }\n    else\n        value = 9;\n    printf("%d\\n", value);\n    return 0;\n}`,
-        expect:{ output:'0', variables:['value = 0'], warningMin:1, hintsInclude:['このelse付きif文は未対応'], executedExcludes:['value = 1;', 'value = 9;'] }
+        expect:{ output:'1', variables:['value = 1'], warningMax:0, executedIncludes:['value = 1;'], executedExcludes:['value = 9;'] }
       },
       {
-        name:'閉じ波かっこ行のelse本文を実行しない',
+        name:'閉じ波かっこに続くelseはif成立時にスキップ',
         code:`#include <stdio.h>\n\nint main(void){\n    int value = 0;\n    if(value == 0){\n        value = 1;\n    } else\n        value = 9;\n    printf("%d\\n", value);\n    return 0;\n}`,
-        expect:{ output:'0', variables:['value = 0'], warningMin:1, hintsInclude:['このelse付きif文は未対応'], executedExcludes:['value = 1;', 'value = 9;'] }
+        expect:{ output:'1', variables:['value = 1'], warningMax:0, executedIncludes:['value = 1;'], executedExcludes:['value = 9;'] }
       },
       {
         name:'elseの次行波かっこブロックを実行しない',
@@ -1037,19 +1037,19 @@
         expect:{ output:'0', outputExcludes:['WRONG-ELSE-BLOCK'], variables:['value = 0'], warningMin:1, hintsInclude:['このelse付きif文は未対応'], executedExcludes:['value = 1;', 'value = 9;', 'printf("WRONG-ELSE-BLOCK'] }
       },
       {
-        name:'elseが制御するifとelseをまとめて実行しない',
+        name:'elseとifの改行をまたぐ条件チェーン',
         code:`#include <stdio.h>\n\nint main(void){\n    if(1){\n        printf("WRONG-OUTER\\n");\n    }\n    else\n        if(1)\n            printf("WRONG-INNER-TRUE\\n");\n        else\n            printf("WRONG-INNER-ELSE\\n");\n    printf("AFTER-NESTED-ELSE\\n");\n    return 0;\n}`,
-        expect:{ output:'AFTER-NESTED-ELSE', outputExcludes:['WRONG-OUTER', 'WRONG-INNER-TRUE', 'WRONG-INNER-ELSE'], warningMin:1, hintsInclude:['このelse付きif文は未対応'], executedExcludes:['printf("WRONG-OUTER', 'printf("WRONG-INNER-TRUE', 'printf("WRONG-INNER-ELSE'] }
+        expect:{ output:'WRONG-OUTER\nAFTER-NESTED-ELSE', outputExcludes:['WRONG-INNER-TRUE','WRONG-INNER-ELSE'], warningMax:0, executedIncludes:['printf("WRONG-OUTER'], executedExcludes:['printf("WRONG-INNER-TRUE','printf("WRONG-INNER-ELSE'] }
       },
       {
-        name:'elseが制御するwhile全体を実行しない',
+        name:'if成立時はelseが制御するwhileをスキップ',
         code:`#include <stdio.h>\n\nint main(void){\n    int value = 0;\n    if(value == 0){\n        value = 1;\n    }\n    else\n        while(value < 3){\n            value = 9;\n            printf("WRONG-ELSE-WHILE\\n");\n        }\n    printf("%d\\n", value);\n    return 0;\n}`,
-        expect:{ output:'0', outputExcludes:['WRONG-ELSE-WHILE'], variables:['value = 0'], warningMin:1, hintsInclude:['このelse付きif文は未対応'], executedExcludes:['value = 1;', 'value = 9;', 'printf("WRONG-ELSE-WHILE'] }
+        expect:{ output:'1', outputExcludes:['WRONG-ELSE-WHILE'], variables:['value = 1'], warningMax:0, executedIncludes:['value = 1;'], executedExcludes:['value = 9;','printf("WRONG-ELSE-WHILE'] }
       },
       {
-        name:'同一行else whileの本文を実行しない',
+        name:'if成立時は同一行else whileをスキップ',
         code:`#include <stdio.h>\n\nint main(void){\n    int value = 0;\n    if(value == 0){\n        value = 1;\n    } else while(value < 3)\n        value = 9;\n    printf("%d\\n", value);\n    return 0;\n}`,
-        expect:{ output:'0', variables:['value = 0'], warningMin:1, hintsInclude:['このelse付きif文は未対応'], executedExcludes:['value = 1;', 'value = 9;'] }
+        expect:{ output:'1', variables:['value = 1'], warningMax:0, executedIncludes:['value = 1;'], executedExcludes:['value = 9;'] }
       },
       {
         name:'対応文の末尾にある行コメントを除外',
@@ -1092,9 +1092,9 @@
         expect:{ output:'出力はまだありません。', outputExcludes:['WRONG-AFTER-RETURN'], variables:['value = 1'], warningMax:0, executedExcludes:['value = 9;', 'printf("WRONG-AFTER-RETURN'] }
       },
       {
-        name:'elseと本文の間のブロックコメントを除外',
+        name:'elseと単一文本体の間のブロックコメントを除外',
         code:`#include <stdio.h>\n\nint main(void){\n    int value = 0;\n    if(1){\n        value = 1;\n    }\n    else\n        /* この行は制御対象ではない */\n        value = 9;\n    printf("%d\\n", value);\n    return 0;\n}`,
-        expect:{ output:'0', variables:['value = 0'], warningMin:1, hintsInclude:['このelse付きif文は未対応'], executedExcludes:['value = 1;', 'value = 9;'] }
+        expect:{ output:'1', variables:['value = 1'], warningMax:0, executedIncludes:['value = 1;'], executedExcludes:['value = 9;'] }
       },
       {
         name:'if終了波かっこ末尾のコメントを除外',
@@ -1973,9 +1973,9 @@
         expect:{ output:'出力はまだありません。', outputExcludes:['WRONG-AFTER-CONTINUE'], variables:['i = 9'], warningMin:1, hintsInclude:['for文本体の文は未対応'], stepCounts:{ 'for文の初期化':0 }, executedExcludes:['continue;', 'printf("WRONG-AFTER-CONTINUE'] }
       },
       {
-        name:'波かっこなしforは未対応で後続停止',
+        name:'波かっこなしforを二回実行して後続へ進む',
         code:makeMainCode(`    int i = 9;\n    for(i = 0; i < 2; i++)\n        printf("WRONG-BRACELESS");\n    printf("WRONG-AFTER-BRACELESS");\n    return 0;`),
-        expect:{ output:'出力はまだありません。', outputExcludes:['WRONG-BRACELESS', 'WRONG-AFTER-BRACELESS'], variables:['i = 9'], warningMin:1, hintsInclude:['for文は未対応', '波かっこ'], stepCounts:{ 'for文の初期化':0 }, executedExcludes:['printf("WRONG-BRACELESS', 'printf("WRONG-AFTER-BRACELESS'] }
+        expect:{ output:'WRONG-BRACELESSWRONG-BRACELESSWRONG-AFTER-BRACELESS', variables:['i = 2'], warningMax:0, stepCounts:{'for文の初期化':1,'for文の条件':3,'for文の更新':2}, executedIncludes:['printf("WRONG-BRACELESS','printf("WRONG-AFTER-BRACELESS'] }
       },
       {
         name:'条件省略forは未対応で後続停止',
@@ -2003,9 +2003,9 @@
         expect:{ output:'WRONG-VARIABLE-STEPWRONG-VARIABLE-STEPWRONG-AFTER-VARIABLE-STEP', variables:['i = 2', 'step = 1'], warningMax:0, stepCounts:{ 'for文の初期化':1, 'for文の条件':3, 'for文の更新':2 }, loopDecisionCount:3, loopLastResult:false, executedIncludes:['printf("WRONG-VARIABLE-STEP', 'printf("WRONG-AFTER-VARIABLE-STEP'] }
       },
       {
-        name:'同一行に本文を持つforは未対応で後続停止',
+        name:'同一行の単一文本体を持つforを二回実行',
         code:makeMainCode(`    int i = 9;\n    for(i = 0; i < 2; i++){ printf("WRONG-INLINE"); }\n    printf("WRONG-AFTER-INLINE");\n    return 0;`),
-        expect:{ output:'出力はまだありません。', outputExcludes:['WRONG-INLINE', 'WRONG-AFTER-INLINE'], variables:['i = 9'], warningMin:1, hintsInclude:['for文は未対応'], stepCounts:{ 'for文の初期化':0 }, executedExcludes:['printf("WRONG-INLINE', 'printf("WRONG-AFTER-INLINE'] }
+        expect:{ output:'WRONG-INLINEWRONG-INLINEWRONG-AFTER-INLINE', variables:['i = 2'], warningMax:0, stepCounts:{'for文の初期化':1,'for文の条件':3,'for文の更新':2}, executedIncludes:['printf("WRONG-INLINE','printf("WRONG-AFTER-INLINE'] }
       },
       {
         name:'for本体の式中インクリメントを事前検証',
@@ -2324,9 +2324,9 @@
         expect:{ output:'WRONG-IFWRONG-AFTER', outputExcludes:['WRONG-ELSE-IF'], variables:['i = 1'], warningMax:0 }
       },
       {
-        name:'Stage3 for内波かっこ省略ifを事前拒否',
+        name:'for内の単一文ifを一回実行',
         code:makeMainCode(`    int i = 7;\n    for(i = 0; i < 1; i++){\n        if(i == 0)\n            printf("WRONG-NO-BRACE");\n    }\n    printf("WRONG-AFTER");\n    return 0;`),
-        expect:{ output:'出力はまだありません。', outputExcludes:['WRONG'], variables:['i = 7'], warningMin:1, hintsInclude:['if文の書き方を確認'], stepCounts:{ 'for文の初期化':0 } }
+        expect:{ output:'WRONG-NO-BRACEWRONG-AFTER', variables:['i = 1'], warningMax:0, stepCounts:{'for文の初期化':1,'for文の条件':2,'for文の更新':1}, executedIncludes:['printf("WRONG-NO-BRACE','printf("WRONG-AFTER'] }
       },
       {
         name:'Stage3 for内ifの次行開きbraceを事前拒否',

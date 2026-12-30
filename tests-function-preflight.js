@@ -133,7 +133,13 @@ const FunctionPreflightTests = (() => {
   add('ユーザーprintf定義',main('')+'\nint printf(int a,int b){return a+b;}','UNSUPPORTED','RESERVED_IO_NAME');
   add('mainの引数付き定義','int main(int argc){return 0;}','UNSUPPORTED','MAIN_SIGNATURE_UNSUPPORTED');
   add('サブ関数直下のwhile',withCall('s=kasan(2,5);',definition.replace('wa=a+b;','while(a){\na=a-1;\n}\nwa=a+b;')),'DEFINITE');
-  add('波括弧なしのwhile',main('')+'\n'+definition.replace('wa=a+b;','while(a)a=a-1;'),'UNSUPPORTED','FUNCTION_CONTROL_UNSUPPORTED');
+  const singleWhile=main('')+'\n'+definition.replace('wa=a+b;','while(a)a=a-1;');
+  add('波括弧なしのwhile',singleWhile,'DEFINITE',null,result=>{
+    const loop=result.functions.find(fn=>fn.name==='kasan')?.structures.find(item=>item.kind==='while');
+    return result.diagnostics.length===0 && loop &&
+      singleWhile.slice(loop.range.start.offset,loop.range.end.offset)==='while(a)' &&
+      singleWhile.slice(loop.keywordRange.start.offset,loop.keywordRange.end.offset)==='while';
+  });
   add('値を評価しない',withCall('s=kasan(a,b);'),'DEFINITE',null,result=>result.readyForExecution===false&&result.calls[0].requiresRuntimeArgumentValidation);
   add('到達しない0除算も評価しない',main('')+'\n'+definition.replace('wa=a+b;','if(0){\nwa=1/0;\n}\nwa=a+b;'),'DEFINITE');
   add('文字数超過で切詰めNONEにしない', main('')+' '.repeat(60001),'UNSUPPORTED','SOURCE_LIMIT');

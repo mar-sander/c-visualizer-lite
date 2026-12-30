@@ -26,14 +26,14 @@ const FunctionInputStage5Tests = (() => {
       ['別行else','if (a < b)\n{\n return b-a;\n}\nelse\n{\n return a-b;\n}','2,5',3],
       ['コメント構造','if(a/* } */<b){ /* { */ return b-a; } /* else */ else { return a-b; }','5,2',3],
       ['括弧条件','if((a<b)){return b-a;}else{return a-b;}','2,5',3],
-      ['return0','if(a<b){return 0;}else{return 1;}','2,5',0]
+      ['return0','if(a<b){return 0;}else{return 1;}','2,5',0],
+      ['波括弧なし分岐','if(a<b)return b-a;else return a-b;','2,5',3],
+      ['波括弧なしのwhile','while(a<b)a=a+1;return a;','2,5',5]
     ])record(name,()=>{const r=execute(direct(body,args));assert(r.ok,JSON.stringify(r.diagnostics));equal(r.output,String(expected));equal(value(r,'s'),expected);equal(r.steps.filter(s=>s.functionEvent==='return').length,1);});
     for(const [name,body]of [
-      ['波括弧省略未対応','if(a<b)return b-a;else return a-b;'],
       ['未選択側構文不備','if(a<b){return b-a;}else{return a+;}'],
       ['戻り値なし側','if(a<b){return b-a;}else{a=a-b;}'],
       ['比較構文不備','if(a<){return b-a;}else{return a-b;}'],
-      ['whileの波括弧不足','while(a<b)a=a+1;return a;'],
       ['配列未対応','int x[2];return a-b;'],
       ['論理複合未対応','if(a<b && b>0){return b-a;}else{return a-b;}'],
       ['選択側0除算','if(a<b){return 1/0;}else{return a-b;}'],
