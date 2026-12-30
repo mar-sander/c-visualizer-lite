@@ -3163,6 +3163,32 @@ body {
     0 0 26px rgb(245 1 0 / 24%);
 }
 
+.editor-frame.is-safety-stop .CodeMirror-error-line {
+  background: rgb(255 255 255 / 18%) !important;
+}
+
+.editor-frame.is-safety-stop .CodeMirror-error-gutter {
+  background: #555 !important;
+}
+
+.editor-frame.is-light.is-safety-stop .CodeMirror-error-line {
+  background: rgb(0 0 0 / 12%) !important;
+}
+
+.editor-frame.is-light.is-safety-stop .CodeMirror-error-gutter {
+  background: #3b3b3b !important;
+}
+
+.run-error-flash.is-stop span {
+  color: #fff;
+  text-shadow: 0 0 8px rgb(255 255 255 / 55%), 0 0 26px rgb(255 255 255 / 24%);
+}
+
+.run-error-flash.is-light-stop span {
+  color: #202020;
+  text-shadow: 0 0 8px rgb(255 255 255 / 95%), 0 0 26px rgb(255 255 255 / 72%);
+}
+
 .run-error-flash.is-visible {
   visibility: visible;
   animation: run-error-screen 720ms ease-out forwards;

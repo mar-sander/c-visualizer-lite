@@ -838,12 +838,18 @@ function playInputInjection(onComplete){
 function clearRunErrorFeedback(){
   clearTimeout(runErrorFeedbackTimer);
   runErrorFeedbackTimer = 0;
-  runErrorFlash.classList.remove('is-visible');
+  runErrorFlash.classList.remove('is-visible', 'is-stop', 'is-light-stop');
+  runErrorFlash.firstElementChild.textContent = 'ERROR';
 }
 
-function playRunErrorFeedback(){
+function playRunErrorFeedback(isSafetyStop){
   clearRunErrorFeedback();
-  // reduced-motionでも「ERROR」という状態通知自体は残し、動きだけ止めます。
+  if(isSafetyStop){
+    runErrorFlash.firstElementChild.textContent = 'STOP';
+    runErrorFlash.classList.add('is-stop');
+    runErrorFlash.classList.toggle('is-light-stop', editorFrame.classList.contains('is-light'));
+  }
+  // reduced-motionでも状態通知は残し、動きだけ止めます。
   void runErrorFlash.offsetWidth;
   runErrorFlash.classList.add('is-visible');
   runErrorFeedbackTimer = window.setTimeout(
@@ -1498,6 +1504,7 @@ function clearJumpableLines(){
 }
 
 function clearErrorLines(){
+  editorFrame.classList.remove('is-safety-stop');
   for(const line of errorLines){
     if(line >= editor.lineCount()) continue;
     editor.removeLineClass(line, 'gutter', 'CodeMirror-error-gutter');
@@ -2396,9 +2403,11 @@ function showResultPage(allowPrevious = false){
 function showFailure(result){
   normalResultDisplay = null;
   cancelResultReveal();
-  playRunErrorFeedback();
+  const isSafetyStop = canOpenPartialResult(result);
+  playRunErrorFeedback(isSafetyStop);
   const warnings = (result.warningText || []).filter(Boolean);
   markErrorLines(warnings, result.diagnostics);
+  editorFrame.classList.toggle('is-safety-stop', isSafetyStop);
   if(!warnings.length) warnings.push('対応範囲で処理の流れを確認できませんでした。入力を見直してください。');
   const box = element('div', 'failure-state');
   box.append(element('h3', '', result.executionStop?.stopKind === 'recording-budget' ? '安全上限で停止しました' : '確認が必要です'));
@@ -2429,7 +2438,7 @@ function showFailure(result){
   flow.replaceChildren(box);
   $('step-controls').hidden = true;
   outputCard.hidden = true;
-  $('feedback').textContent = canOpenPartialResult(result)
+  $('feedback').textContent = isSafetyStop
     ? '停止までの処理を部分可視化で確認できます。'
     : 'コードを修正して、もう一度RUNしてください。';
   return warnings;
