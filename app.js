@@ -2267,10 +2267,14 @@ function partialStatus(stop){
   return banner;
 }
 
+function canOpenPartialResult(result){
+  return ['recording-budget', 'safety-limit', 'function-safety-limit'].includes(result.executionStop?.stopKind);
+}
+
 // A safety stop keeps the check/history entry. Open its committed data on demand.
 function offerPartialResult(result, attempt, functionResult = null){
+  if(!canOpenPartialResult(result)) return;
   const stop = result.executionStop;
-  if(!['recording-budget', 'safety-limit', 'function-safety-limit'].includes(stop?.stopKind)) return;
   const steps = (functionResult?.steps ?? result.steps).filter(step =>
     step.stepKind !== 'safety-stop' && step.functionEvent !== 'safety-stop');
   const cause = stop.stopKind === 'safety-limit'
@@ -2425,7 +2429,9 @@ function showFailure(result){
   flow.replaceChildren(box);
   $('step-controls').hidden = true;
   outputCard.hidden = true;
-  $('feedback').textContent = 'コードを修正して、もう一度RUNしてください。';
+  $('feedback').textContent = canOpenPartialResult(result)
+    ? '停止までの処理を部分可視化で確認できます。'
+    : 'コードを修正して、もう一度RUNしてください。';
   return warnings;
 }
 
