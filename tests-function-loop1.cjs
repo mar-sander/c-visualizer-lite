@@ -220,7 +220,6 @@ for(const [name,body,code] of [
   });
 }
 for(const [name,body] of [
-  ['whileの波括弧不足','while(n)n--; return n;'],
   ['入れ子for',countLoop('i++','i<n','for(i=0;i<n;i++){}')],
   ['本体break',countLoop('i++','i<n','break;')],
   ['本体continue',countLoop('i++','i<n','continue;')],
@@ -232,7 +231,6 @@ for(const [name,body] of [
   ['printf',countLoop('i++','i<n','printf("%d",i);')],
   ['別関数呼出',countLoop('i++','i<n','sum=missing(i);')],
   ['再帰',countLoop('i++','i<n','sum=visit(i);')],
-  ['波括弧なし','int i,sum=0; for(i=0;i<n;i++)sum++; return sum;'],
   ['不正更新',countLoop('i*=2')],
   ['識別子のヘッダー加減算更新',countLoop('i+=n')],
   ['本体の任意式複合代入',countLoop('i++','i<n','sum+=n+1;')],
@@ -247,6 +245,25 @@ for(const [name,body] of [
     assert(product.diagnostics.some(d=>d.phase==='preflight'));
     assert.equal(record.events.length,0);
     return {status:product.status,code:product.diagnostics[0].code};
+  });
+}
+for(const [name,body,braced,stdout,kind] of [
+  ['while','while(n)n--; return n;','while(n){n--;} return n;','0\n','while'],
+  ['for','int i,sum=0; for(i=0;i<n;i++)sum++; return sum;',
+    'int i,sum=0; for(i=0;i<n;i++){sum++;} return sum;','2\n','for']
+]){
+  test('単一文本体 '+name,()=>{
+    const code=program(body,[2]), reference=program(braced,[2]);
+    assert.equal(routing.classify(code).route,'CONFIRM');
+    const {product,record}=run(code);
+    expectStatus(product,'completed');
+    assert.equal(product.output,stdout);
+    assert.equal(product.output,run(reference).product.output);
+    const line=code.split('\n').findIndex(text=>text.includes(body))+1;
+    const conditions=record.events.filter(event=>event.kind==='loop-condition');
+    assert.deepEqual(conditions.map(event=>event.decision.result),[true,true,false]);
+    assert(conditions.every(event=>event.line===line));
+    assert(record.events.some(event=>event.kind==='loop-exit' && (event.loop.kind??'for')===kind));
   });
 }
 for(const [name,args,condition,count,completed] of [

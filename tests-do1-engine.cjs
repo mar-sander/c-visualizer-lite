@@ -88,13 +88,18 @@ for(const [name,code,want,count] of [
   ['単独break',sample('n++;\nbreak;\nn = 99;'),'1',0],
   ['分岐内break',sample('n++;\nif(n == 2){\nbreak;\n}'),'2',1],
   ['本体printf',sample('n++;\nprintf("X");','}while(n < 2);'),'XX2',2],
-  ['500回目で成立しなくなる',sample('n++;','}while(n < 500);'),'500',500]
+  ['500回目で成立しなくなる',sample('n++;','}while(n < 500);'),'500',500],
+  ['波括弧なしの単一文',sample('n++;','while(n < 3);','do'),'3',3]
 ]){
   test(name, () => {
     const {result,log}=run(code);
     assertSuccess(result);
     assert.equal(result.output,want);
     assert.equal(decisions(log).length,count);
+    if(name==='波括弧なしの単一文'){
+      const conditionLine=code.split('\n').findIndex(line=>line.startsWith('while'))+1;
+      assert(decisions(log).every(event=>core.originalLine(log,event.line)===conditionLine));
+    }
   });
 }
 for(const [name,code,stop] of [
@@ -103,7 +108,6 @@ for(const [name,code,stop] of [
   ['後判定の未初期化',main('int n;\ndo{\nprintf("X");\n}while(n);'),'runtime-error'],
   ['無限ループ',sample('n++;','}while(1);'),'safety-limit'],
   ['doに含まれるscanfの誤書式',sample('scanf("%s", &n);'),'structural-rejection'],
-  ['波括弧省略',sample('n++;','while(n < 3);','do'),'structural-rejection'],
   ['continueは対象外',sample('continue;'),'structural-rejection']
 ]){
   test(name, () => {

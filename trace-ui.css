@@ -243,3 +243,11 @@
   /* 先頭の6pxと合わせ、左右の内側余白と同じ20pxを確保する。 */
   .flow-content > .idle-state { margin-block-start:14px; }
 }
+
+.trace-grid .trace-summary-gap td {
+  border-block: 1px dashed var(--line-strong);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+.trace-pages[hidden] { display: none; }

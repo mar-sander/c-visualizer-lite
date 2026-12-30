@@ -3163,6 +3163,32 @@ body {
     0 0 26px rgb(245 1 0 / 24%);
 }
 
+.editor-frame.is-safety-stop .CodeMirror-error-line {
+  background: rgb(255 255 255 / 18%) !important;
+}
+
+.editor-frame.is-safety-stop .CodeMirror-error-gutter {
+  background: #555 !important;
+}
+
+.editor-frame.is-light.is-safety-stop .CodeMirror-error-line {
+  background: rgb(0 0 0 / 12%) !important;
+}
+
+.editor-frame.is-light.is-safety-stop .CodeMirror-error-gutter {
+  background: #3b3b3b !important;
+}
+
+.run-error-flash.is-stop span {
+  color: #fff;
+  text-shadow: 0 0 8px rgb(255 255 255 / 55%), 0 0 26px rgb(255 255 255 / 24%);
+}
+
+.run-error-flash.is-light-stop span {
+  color: #202020;
+  text-shadow: 0 0 8px rgb(255 255 255 / 95%), 0 0 26px rgb(255 255 255 / 72%);
+}
+
 .run-error-flash.is-visible {
   visibility: visible;
   animation: run-error-screen 720ms ease-out forwards;
@@ -3518,4 +3544,47 @@ body {
 .input-notation::before, .input-notation::after { opacity: 0.5; }
 @media (max-width: 900px) {
   .final-summary { display: none; }
+}
+
+.partial-status {
+  border-inline-start: 2px solid var(--accent-yellow);
+  background: var(--surface-inset);
+  color: var(--muted);
+  font-size: 12px;
+  padding: 8px 12px;
+  text-align: left;
+}
+.partial-status p {
+  margin: 4px 0 0;
+}
+
+.result-state:has(> .partial-status) > .result-label.partial-result-label {
+  display: block;
+  letter-spacing: normal;
+}
+.partial-stdout {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  max-height: 280px;
+  overflow: auto;
+  font: 500 15px/1.5 ui-monospace, Consolas, monospace;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  text-align: left;
+}
+.partial-summary-output { white-space: pre-wrap; }
+.partial-stdout:focus-visible {
+  outline: 2px solid var(--accent-yellow);
+  outline-offset: 2px;
+}
+.partial-output-omission {
+  display: block;
+  color: var(--muted);
+  border-block: 1px dashed var(--line-strong);
+  font: 400 12px/1.5 system-ui, sans-serif;
+  text-align: center;
+  white-space: normal;
+  margin-block: 4px;
+  padding-block: 4px;
 }

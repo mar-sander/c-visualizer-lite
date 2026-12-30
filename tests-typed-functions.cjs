@@ -33,8 +33,34 @@ for(const [name,code,diag] of [
  ['missing definition',program().split('double measure(double p0)')[0],'MISSING_FUNCTION_DEFINITION'],
  ['reserved parameter',program().replace('double p0){','double return){'),'FUNCTION_SIGNATURE_UNSUPPORTED'],
  ['shadow function',program({before:'int measure=2;'}),'CALLEE_SHADOWED'],
- ['callee while missing braces',program({body:'while(0)p0=p0+1;\nreturn p0;'}),'FUNCTION_CONTROL_UNSUPPORTED'],
 ])await test('3A','reject '+name,async()=>{const r=await inspect(code);assert.equal(r.route,'DIAGNOSTIC');assert(r.catalog.diagnostics.some(d=>d.code===diag),JSON.stringify(r.catalog.diagnostics));});
+await test('3A','typed callee single-statement while matches braced execution after confirmation',async()=>{
+ const observed=[];
+ for(const header of ['while(0)p0=p0+1;','while(0){p0=p0+1;}']){
+  const code=program({body:header+'\nreturn p0;'});
+  const line=code.split('\n').indexOf(header)+1;
+  const preflight=await inspect(code);
+  assert.equal(preflight.route,'CONFIRM');
+  assert.deepEqual(preflight.catalog.diagnostics,[]);
+  await begin(code);
+  const result=await accept();
+  assert.equal(result.status,'completed');
+  assert.equal(result.output,'2.500000');
+  assert.equal(value(result).type,'double');
+  assert.equal(value(result).value,2.5);
+  assert.equal(value(result,'p0'),undefined);
+  const conditions=result.steps.filter(step=>step.functionEvent==='loop-condition');
+  assert.deepEqual(conditions.map(step=>[step.lineNo,step.loopDecision.next]),[[line,'exit']]);
+  assert(!result.steps.some(step=>step.functionEvent==='assign'&&step.lineNo===line));
+  const returned=result.steps.find(step=>step.functionEvent==='return');
+  assert.equal(returned.lineNo,line+1);
+  assert.equal(returned.returnValue,2.5);
+  assert.equal(await p.evaluate(()=>editor.getValue()),code);
+  observed.push({output:result.output,answer:value(result),conditionLine:line,returnLine:returned.lineNo});
+ }
+ assert.deepEqual(observed[0],observed[1]);
+ return observed;
+});
 for(const args of ['',',','1,','1,2','p0+1','a++','(1.5)','1e3','0x2','2.0f','a[0]','&a','measure(1)','1;printf("WRONG")','NaN()'])await test('3A','reject argument '+args,async()=>{const r=await inspect(program({args}));assert.equal(r.route,'DIAGNOSTIC');});
 await test('3A','no-function NORMAL remains',async()=>assert.equal((await inspect(main('int a=1;'))).route,'NORMAL'));
 for(const name of ['break','continue','double','return'])await test('3A','reject reserved parameter '+name,async()=>assert.equal((await inspect(program().replace('double p0){','double '+name+'){'))).route,'DIAGNOSTIC'));
@@ -165,7 +191,7 @@ for(const [n,code,expected] of [
  ['snapshot','double f(double p);\n'+main('double x=0.0;\n'+'x=f(x);\n'.repeat(100))+'double f(double p){double '+Array.from({length:127},(_,i)=>'v'+i).join(',')+';\nreturn p;}','RECORD_LIMIT']
 ])await test('3B','budget '+n,async()=>{const r=await core(code);assert.equal(r.status,'safety-stop');assert.equal(r.diagnostics[0].code,expected);return r.metrics;});
 await test('3B','frozen budgets and independent repeated snapshots',async()=>{const limits=await p.evaluate(()=>FunctionExecutionCore.limits);assert.deepEqual(limits,{sourceCharacters:60000,statements:2000,calls:100,steps:5000,variablesPerFrame:128,identifierCharacters:128,expressionCharacters:2048,expressionTokens:256,expressionDepth:32,outputCharacters:65536,snapshotCells:50000,outputSnapshotCharacters:2000000});const a=await core(EXAM05),saved=JSON.stringify(a);const b=await core(program());assert(b.ok);assert.equal(JSON.stringify(a),saved);const d=await core(EXAM05);assert.deepEqual(d,a);return limits;});
-const settle=()=>p.waitForFunction(()=>!pendingRunSuccess&&!pendingInputInjection&&!resultReveal);
+function settle(){return p.waitForFunction(()=>!pendingRunSuccess&&!pendingInputInjection&&!resultReveal);}
 async function begin(code=EXAM05,input=''){
  await p.goto(url);await p.waitForFunction(()=>document.querySelector('.CodeMirror')?.CodeMirror);
  await p.evaluate(({code,input})=>{historyEntries=[];persistHistory();editor.setValue(code);scanfInput.value=input;scanfInput.dispatchEvent(new Event('input',{bubbles:true}));runCode();},{code,input});

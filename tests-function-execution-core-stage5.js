@@ -71,7 +71,9 @@ const FunctionExecutionCoreTests = (() => {
   yes('サブ関数直下のfor',program('for(a=0;a<2;a++){b=b+1;}\nreturn b;'),'s = 7\n');
   yes('サブ関数の条件付きreturn',program('if(a<b){return b-a;}\nreturn a;', '2,5'),'s = 3\n',{s:3});
   yes('サブ関数直下のwhileと引数の分離',program('while(a<b){a=a+1;}\nreturn a;','a,b','int a=2,b=5;'),'s = 5\n',{a:2,b:5,s:5});
-  for(const body of ['while(a<2)a=a+1;\nreturn a;', 'int x[2]={1,2};\nreturn a;', 'scanf("%d",a);\nreturn a;', 'if(a){printf("x");}\nreturn a;', 'return kasan(a,b);', 'return other(a,b);', 'return a;\nprintf("%q",a);','{int x;}\nreturn a;', 'static int x=1;\nreturn x;', 'return sizeof(a);'])no('サブ関数未対応 '+body,program(body));
+  const singleWhileName = 'サブ関数の単一文whileと波括弧付きwhileの等価実行';
+  yes(singleWhileName,program('while(a<2)a=a+1;\nreturn a;'),'s = 2\n',{s:2});
+  for(const body of ['int x[2]={1,2};\nreturn a;', 'scanf("%d",a);\nreturn a;', 'if(a){printf("x");}\nreturn a;', 'return kasan(a,b);', 'return other(a,b);', 'return a;\nprintf("%q",a);','{int x;}\nreturn a;', 'static int x=1;\nreturn x;', 'return sizeof(a);'])no('サブ関数未対応 '+body,program(body));
   yes('右辺式で1回呼出',main('int s;\ns=1+kasan(2,5);')+definition('return a+b;'),'',{s:8});
   yes('初期化式の呼出',main('int s=kasan(2,5);')+definition('return a+b;'),'');
   yes('printf引数の呼出',main('int s=7;\nprintf("%d",kasan(2,5));')+definition('return a+b;'),'7');
@@ -108,6 +110,19 @@ const FunctionExecutionCoreTests = (() => {
       ensure(!r.diagnostics.some(d=>d.code==='CORE_INTERNAL_ERROR'),'unexpected implementation exception');
       ensure(r.steps.every((s,i)=>s.step===i+1&&s.lineNo>=1&&s.lineNo<=t.code.split('\n').length),'sequence or original line');
       if(t.ok){ensure(r.output===t.output,'output '+JSON.stringify(r.output));for(const [name,expected]of Object.entries(t.values))ensure(value(r,name)===expected,'main '+name);ensure(!r.diagnostics.length,'success diagnostics');}
+      if(t.name===singleWhileName){
+        const braced=core.execute(program('while(a<2){a=a+1;}\nreturn a;'));
+        ensure(braced.status==='completed'&&r.status===braced.status,'while completion');
+        ensure(r.output===braced.output&&value(r,'s')===value(braced,'s'),'while equivalence');
+        const conditionLine=t.code.split('\n').indexOf('while(a<2)a=a+1;')+1;
+        for(const observed of [r,braced]){
+          const conditions=observed.steps.filter(step=>step.functionEvent==='loop-condition');
+          const returned=observed.steps.find(step=>step.functionEvent==='return');
+          ensure(conditions.length===1&&conditions[0].lineNo===conditionLine&&conditions[0].loopDecision.next==='exit','while condition and source line');
+          ensure(!observed.steps.some(step=>step.functionEvent==='assign'&&step.lineNo===conditionLine),'false while body executed');
+          ensure(returned?.lineNo===conditionLine+1&&returned.returnValue===2,'callee return value and source line');
+        }
+      }
       if(t.unchanged!==undefined)ensure(value(r,'s')===t.unchanged,'failed callee overwrote target');
       if(t.status)ensure(r.status===t.status,'status '+r.status);
       if(t.waiting)ensure(r.inputRequired && r.inputRequest.ordinal===1 && !r.diagnostics.length && r.metrics.calls===0,'waiting contract');

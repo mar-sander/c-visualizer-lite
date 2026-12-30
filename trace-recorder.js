@@ -235,7 +235,7 @@ const LiteTraceRecorder = (() => {
           if(observedHeaders.has(kind+':'+sourceLine)) links.push({display,omission:{first,last,kind,sourceLine}});
         }else if(originals.has(original)) links.push({display,original});
       },
-      finish(result){
+      finish(result,sourceLineCounts){
         if(ended) return null;
         ended=true;
         journal.length=0;
@@ -245,6 +245,7 @@ const LiteTraceRecorder = (() => {
         observedHeaders.clear();
         pending=null;
         return core.finish({schema:core.SCHEMA,...identity,route:'normal',events,flow:links,execution:terminal(result),
+          ...(sourceLineCounts ? {sourceLineCounts} : {}),
           coverage:{complete:cutoff===null,afterSeq:events.length,reason:cutoff},
           budget:{limits:budgetLimits,bytes:usedBytes,cells:usedCells,events:events.length}});
       }

@@ -47,7 +47,7 @@
   bad.push({name:'次行mainの閉じ波括弧不足',marked:'#include <stdio.h>\nint main(void)\n@error {\nreturn 0;',text:'波かっこ'});
   add('分岐内宣言', 'int x=0;\nif(x==0){\n@error int y=1;\n}', '宣言');
   add('入れ子ifの本文', 'int x=0;\nif(x==0){\nif(x==0){\n@error scanf("%d",x);\n}\n}', 'scanf');
-  add('入れ子ifのヘッダ', 'int x=0;\nif(x==0){\n@error if(x==0)\nx=1;\n}', '波かっこ');
+  add('入れ子ifの本文欠落', 'int x=0;\nif(x==0){\n@error if(x==0)\n}', 'if');
   add('3階層ifの限界', 'int x=0;\nif(x==0){\nif(x==0){\n@error if(x==0){\nx=1;\n}\n}\n}', '3階層');
   add('未選択else側の未対応文', 'int x=0;\nif(x==0){\nx=1;\n}else{\n@error scanf("%d",x);\n}', 'scanf', {variables:[['x','0']]});
   add('else ifヘッダの構文', 'int x=0;\nif(x==1){\nx=1;\n@error }else if(x+){\nx=2;\n}', '構文', {variables:[['x','0']]});
@@ -56,14 +56,14 @@
   add('else if内の入れ子条件の構文', 'int x=0;\nif(x==1){\nx=1;\n}else if(x==0){\n@error if(x+){\nx=2;\n}\n}', '構文');
   add('else if内のprintf書式', 'int x=0;\nif(x==1){\nx=1;\n}else if(x==0){\n@error printf("%d");\n}', '構文');
   add('else ifでの配列条件の範囲外', 'int x=0,a[1]={1};\nif(x==1){\nx=1;\n@error }else if(a[1]>0){\nx=2;\n}', '存在しません',{variables:[['x','0']]});
-  add('elseの形', 'int x=0;\nif(x==1){\nx=1;\n@error }else\nx=2;', 'else');
+  bad.push({name:'elseの本文欠落',marked:'#include <stdio.h>\n\nint main(void){\nint x=0;\nif(x==1){\nx=1;\n@error }else\n}',text:'else'});
   add('対応しないelse', 'int x=0;\n@error else{\nx=1;\n}', '対応するif');
   add('二つ目のelse', 'int x=0;\nif(x==1){\nx=1;\n}else{\nx=2;\n}\n@error else{\nx=3;\n}', 'else');
   add('制御構文switchは未対応', 'int x=0;\n@error switch(x){\ncase 0:\nx=1;\n}', '未対応');
   add('forヘッダ区切りの不足', 'int i=0;\n@error for(i=0;i<2){\nprintf("%d",i);\n}', '3つ');
   add('forヘッダ宣言は有効なCだがLite未対応', '@error for(int i=0;i<2;i++){\nprintf("%d",i);\n}', '未対応');
   add('whileヘッダの閉じ丸括弧不足', 'int i=0;\n@error while(i<2{\ni++;\n}', '閉じ丸かっこ');
-  add('whileの波括弧省略は有効なCだがLite未対応', 'int i=0;\n@error while(i<2)\ni++;', '未対応');
+  bad.push({name:'whileの本文欠落',marked:'#include <stdio.h>\n\nint main(void){\nint i=0;\n@error while(i<2)\n}',text:'未対応'});
   for(const loop of ['for','while']){
     const header = loop==='for' ? 'for(i=0;i<1;i++){' : 'while(i<1){';
     const opts = { variables:[['i','9']], noExecutionFrom:5, stopLine:5 };

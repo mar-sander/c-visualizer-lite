@@ -175,7 +175,6 @@ const negatives=[
   ['return-range',functionBody('int f(double x){return x;}','int y=7;\ny=f(9007199254740992.0);\nprintf("WRONG");'),
     'RETURN_VALUE','runtime','error','P  \n'],
   ['missing-call',body('int x;\nx=missing(1);\nprintf("WRONG");'),'UNKNOWN_FUNCTION_CALL','preflight','error',''],
-  ['main-branch-without-braces',body('if(1)return 0;'),'BLOCK_FORM','validation','error',''],
   ['input-admission',main('int x;\nscanf("%d",&x);'),'INPUT_LIMIT','validation','safety-stop','',' '.repeat(60001)],
   ['source-admission',' '.repeat(60001),'SOURCE_LIMIT','validation','safety-stop',''],
   ['frame-limit',main('int '+Array.from({length:129},(_,i)=>'n'+i).join(',')+';'),'VARIABLE_LIMIT','runtime','safety-stop','']
@@ -196,6 +195,18 @@ for(const [id,code,codeName,phase,status,stdout,input=''] of negatives) test('di
     assert.equal(r.steps.at(-2).functionEvent,'return');
     assert.equal(r.steps.filter(s=>s.functionEvent==='return-assign').length,0);
   }
+});
+test('single-body/main-branch-without-braces','hand',()=>{
+  const source=body('if(1)return 0;');
+  const reply=product.run(source,''), result=reply.result;
+  const expected=product.run(body('if(1){return 0;}'),'').result;
+  assert.equal(result.status,'completed');
+  assert.equal(result.output,'P  \n');
+  assert.equal(result.output,expected.output);
+  assert.deepEqual(result.diagnostics,[]);
+  const line=source.split('\n').findIndex(text=>text.includes('if(1)return 0;'))+1;
+  assert.equal(result.steps.find(step=>step.functionEvent==='program-end').lineNo,line);
+  captureChecks(assert,reply,'');
 });
 for(const [id,code,needle] of [
   ['after-declare',body('int x=5;\nint y=321;\nprintf("WRONG");'),321],
